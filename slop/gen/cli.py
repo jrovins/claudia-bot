@@ -120,6 +120,18 @@ def _csv(vals: list[str] | None) -> list[str]:
     return out
 
 
+ASPECT_DIMS = {"16:9": (1344, 768), "9:16": (768, 1344), "1:1": (1024, 1024),
+               "3:2": (1216, 832), "2:3": (832, 1216), "4:3": (1152, 864), "3:4": (864, 1152)}
+
+
+def _aspect_dims(aspect: str, res: str | None) -> tuple[int, int]:
+    """Aspect ratio -> local stills dims (FLUX/Qwen native range); --res 2K scales 2K."""
+    d = ASPECT_DIMS.get(aspect, (1344, 768))
+    if res == "2K":
+        d = (d[0] * 2, d[1] * 2)
+    return d
+
+
 @_hinted
 def cmd_image(a) -> dict:
     from . import images
@@ -135,6 +147,18 @@ def cmd_image(a) -> dict:
     if a.only or a.missing:
         raise SlopError("--only / --missing pick jobs from a jobs file: add --jobs (default plates/jobs.json)")
     prompt = _read_text(a.prompt, _in(pdir, a.prompt_file), "prompt")
+    if a.local:
+        from . import stills
+        if a.n != 1:
+            raise SlopError("local stills make one image per run (--n 1): re-run for more candidates")
+        if a.ref:
+            raise SlopError("local stills take no reference images yet (the OpenRouter path does)")
+        w, h = _aspect_dims(a.aspect_ratio, a.res)
+        r = stills.generate(pdir, model=a.stills_model or "flux", prompt=prompt, width=w, height=h,
+                            out=Path(_out(pdir, a.out)) if a.out else None,
+                            out_dir=(pdir / "plates" / "cands" / a.plate) if a.plate else None,
+                            seed=a.seed, yes=a.yes)
+        return {**r, "text": f"local {r['model']} still ({r['width']}x{r['height']}, $0 — time on the A4000s): " + ", ".join(r["files"])}
     from . import models as M, images as IM
     model = a.model or M.resolve(load_project(pdir), "image", IM.DEFAULT_MODEL, "image")
     if not (a.plate or a.out):
@@ -486,6 +510,8 @@ def register(sub) -> None:
     p.add_argument("--missing", action="store_true", help="--jobs: skip plates that already have any candidate image")
     p.add_argument("--workers", type=int, default=4, help="--jobs: calls in parallel (default 4, max 8)")
     p.add_argument("--model", help="default: project models.image, else openai/gpt-image-2")
+    p.add_argument("--local", action="store_true", help="local stills on the A4000s ($0): --stills-model flux|qwen")
+    p.add_argument("--stills-model", choices=["flux", "qwen"], help="local: FLUX.1 dev (flux) or Qwen-Image 2.1 Turbo (qwen)")
     p.add_argument("--aspect-ratio", default="16:9"); p.add_argument("--res", default=None, help="512|1K|2K|4K")
     p.add_argument("--quality", default=None); p.add_argument("--n", type=int, default=1)
     p.add_argument("--ref", action="append", default=[],
