@@ -82,11 +82,10 @@ GPU_FREE_MIB = 2000            # a 16 GB card counts as free below this
 
 # NOTE (configurability): the render-GPU selection is hardcoded by size (>= 16 GB) in
 # _gpu_busy() and _foreign_gpu_apps() — it assumes the A4000s are the only large cards.
-# If this project is ever extended to serve many different GPU situations (mixed card
-# sizes, a single big GPU, NVLink setups, remote GPUs), make the target GPUs
-# configurable (e.g. an env var like SLOP_GPU_INDICES / SLOP_GPU_UUIDS, or a min-VRAM
-# threshold) instead of the fixed 16 GB filter. The Ollama router's CUDA_VISIBLE_DEVICES
-# is already machine-specific and index-agnostic in _check_ollama_router().
+# Full design for a single-source-of-truth GPU config (SLOP_GPU_UUIDS / min-VRAM
+# auto-detect, UUID-keyed like slop/gpu/): research/gpu_config_single_source.md.
+# The Ollama router's CUDA_VISIBLE_DEVICES is already machine-specific and
+# index-agnostic in _check_ollama_router().
 
 
 def _loaded_models() -> list[str]:
