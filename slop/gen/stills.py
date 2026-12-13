@@ -80,16 +80,18 @@ def build_workflow(model: str, prompt: str, *, width: int = 1344, height: int = 
         "2":  {"class_type": "CLIPLoader", "inputs": {"clip_name": m["clip"], "type": "qwen_image", "device": "default"}},
         "3":  {"class_type": "VAELoader", "inputs": {"vae_name": m["vae"]}},
         "4":  {"class_type": "TextEncodeQwenImage21", "inputs": {
-            "clip": ["2", 0], "prompt": prompt.strip(), "negative_prompt": "", "vae": ["3", 0], "resolution": 0}},
+            "clip": ["2", 0], "prompt": prompt.strip(), "negative_prompt": "", "vae": ["3", 0],
+            "resolution": 1024}},
         "5":  {"class_type": "QwenImage21Cache", "inputs": {"model": ["1", 0], "device": "auto", "dtype": "default"}},
         "6":  {"class_type": "CFGGuider", "inputs": {"model": ["5", 0], "positive": ["4", 0], "negative": ["4", 1], "cfg": 1.0}},
         "7":  {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "euler"}},
         "8":  {"class_type": "ManualSigmas", "inputs": {
             "sigmas": "1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0"}},
         "10": {"class_type": "RandomNoise", "inputs": {"noise_seed": seed}},
+        "13": {"class_type": "EmptyLatentImage", "inputs": {"width": w, "height": h, "batch_size": 1}},
         "11": {"class_type": "SamplerCustomAdvanced", "inputs": {
             "noise": ["10", 0], "guider": ["6", 0], "sampler": ["7", 0], "sigmas": ["8", 0],
-            "latent_image": ["4", 2]}},
+            "latent_image": ["13", 0]}},
         "12": {"class_type": "VAEDecode", "inputs": {"samples": ["11", 0], "vae": ["3", 0]}},
         "9":  {"class_type": "SaveImage", "inputs": {"images": ["12", 0], "filename_prefix": prefix}},
     }
