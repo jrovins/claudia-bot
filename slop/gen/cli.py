@@ -170,11 +170,28 @@ def cmd_edit(a) -> dict:
                          "canon errors." + "".join("\n  ! " + w for w in r.get("warnings") or [])}
 
 
+def _split_style_lyrics(prompt: str) -> tuple[str, str]:
+    """YuE2 wants style and lyrics separately: split on a 'Lyrics:' marker (case-insensitive,
+    on its own line), else the whole prompt is the style."""
+    import re
+    m = re.search(r"^\s*lyrics:?\s*$", prompt, re.IGNORECASE | re.MULTILINE)
+    if not m:
+        return prompt.strip(), ""
+    return prompt[:m.start()].strip(), prompt[m.end():].strip()
+
+
 @_hinted
 def cmd_song(a) -> dict:
     from . import song
     pdir = resolve_project(a.project)
     prompt = _read_text(a.prompt, _in(pdir, a.prompt_file), "prompt")
+    if a.local:
+        from . import yue2
+        style, lyrics = _split_style_lyrics(prompt)
+        r = yue2.generate(pdir, style=style, lyrics=lyrics, seconds=a.seconds,
+                          ref=a.ref, seed=a.seed, yes=a.yes, as_song=a.as_song)
+        return {**r, "text": f"YuE2 song -> {r['flac']}" + (f" (master: {r['song']})" if r.get("song") else "")
+                             + f" ({r['mode']}, {r['seconds']:.0f} s, $0 — time on the A4000s). Audition it before analysis."}
     r = song.generate(pdir, prompt, kind="clip" if a.clip else "pro", model=a.model, yes=a.yes, as_song=a.as_song, seed=a.seed)
     return {**r, "text": f"Lyria song -> {r['mp3']}" + (f" (master: {r['song']})" if r.get("song") else "")
                          + f"; text -> {r['text_file']}. Licence: Google does not claim the output but grants no explicit "
@@ -488,9 +505,12 @@ def register(sub) -> None:
     p.add_argument("--model"); p.add_argument("--yes", action="store_true")
     p.set_defaults(func=cmd_edit)
 
-    p = gs.add_parser("song", help="generate a song with Lyria via OpenRouter (~$0.08; --clip 30 s ~$0.04)")
+    p = gs.add_parser("song", help="generate a song: Lyria via OpenRouter (~$0.08; --clip 30 s ~$0.04) or local YuE2 (--local, $0)")
     p.add_argument("--prompt"); p.add_argument("--prompt-file"); p.add_argument("--clip", action="store_true")
     p.add_argument("--model"); p.add_argument("--seed", type=int)
+    p.add_argument("--local", action="store_true", help="local YuE2-3B render on the A4000s ($0; prompt = style, then a 'Lyrics:' line + lyrics)")
+    p.add_argument("--seconds", type=float, default=30.0, help="YuE2 target duration (default 30 s)")
+    p.add_argument("--ref", help="YuE2 cover: a reference song to transcribe the melody from")
     p.add_argument("--as-song", action="store_true", help="also write audio/song.wav (44.1 kHz stereo master)")
     p.add_argument("--yes", action="store_true")
     p.set_defaults(func=cmd_song)

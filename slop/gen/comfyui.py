@@ -115,19 +115,46 @@ COMFYUI_PROC = "venv/bin/python main.py --listen 127.0.0.1 --port 8188"
 COMFYUI_DIR = os.environ.get("SLOP_COMFYUI_DIR", os.path.expanduser("~/ComfyUI"))
 
 
-def teardown(timeout_s: float = 600.0) -> None:
-    """Kill the ComfyUI process and wait until the A4000s are actually free. A ComfyUI
-    that just finished a render keeps the H3 model on the GPUs; if the orchestrator
-    model loads on top of that, it splits onto CPU and runs slow (the post-render
-    degradation). ComfyUI is a per-render process for this reason."""
+def _foreign_gpu_apps() -> list[str]:
+    """Compute apps OTHER than Ollama's llama-server on the 16 GB cards (i.e. ComfyUI or
+    anything else holding A4000 VRAM)."""
+    try:
+        gpus = subprocess.run(["nvidia-smi", "--query-gpu=index,uuid,memory.total",
+                               "--format=csv,noheader,nounits"],
+                              capture_output=True, text=True, timeout=30).stdout
+        big = {}
+        for line in gpus.strip().splitlines():
+            parts = [x.strip() for x in line.split(",")]
+            if len(parts) == 3 and parts[2].isdigit() and int(parts[2]) >= 16000:
+                big[parts[1]] = parts[0]
+        apps = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,gpu_uuid,process_name,used_memory",
+                               "--format=csv,noheader"],
+                              capture_output=True, text=True, timeout=30).stdout
+        out = []
+        for line in apps.strip().splitlines():
+            parts = [x.strip() for x in line.split(",")]
+            if len(parts) >= 3 and parts[1] in big and "llama-server" not in parts[2]:
+                out.append(f"pid {parts[0]} {parts[2]} (GPU {big[parts[1]]})")
+        return out
+    except (OSError, subprocess.TimeoutExpired):
+        return ["(nvidia-smi unavailable)"]
+
+
+def teardown(timeout_s: float = 300.0) -> None:
+    """Kill the ComfyUI process and wait until ITS allocations are gone (no non-Ollama
+    compute apps on the A4000s). A ComfyUI that just finished a render keeps the H3 model
+    on the GPUs; if the orchestrator model loads on top of that, it splits onto CPU and
+    runs slow (the post-render degradation). ComfyUI is a per-render process for this
+    reason. Only ComfyUI's VRAM is waited on here — the Ollama model is handoff()'s job,
+    and it is expected to be loaded while the orchestrator session is active."""
     try:
         subprocess.run(["pkill", "-f", COMFYUI_PROC], capture_output=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         pass
     t0 = time.time()
-    while _gpu_busy():
+    while _foreign_gpu_apps():
         if time.time() - t0 > timeout_s:
-            raise ProviderError(f"the A4000s did not free up within {timeout_s:.0f}s after tearing down ComfyUI")
+            raise ProviderError(f"ComfyUI VRAM was not released within {timeout_s:.0f}s: {_foreign_gpu_apps()}")
         time.sleep(5)
 
 
