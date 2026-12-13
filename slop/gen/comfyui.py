@@ -81,6 +81,20 @@ def weight_cache_warm() -> bool:
 GPU_FREE_MIB = 2000            # a 16 GB card counts as free below this
 
 
+def _loaded_models() -> list[str]:
+    """Names of the models currently loaded in Ollama (from `ollama ps`)."""
+    try:
+        out = subprocess.run(["ollama", "ps"], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    names = []
+    for line in out.splitlines()[1:]:
+        parts = line.split()
+        if parts and parts[0] and not parts[0].startswith("NAME"):
+            names.append(parts[0])
+    return names
+
+
 def _gpu_busy() -> bool:
     """True while any 16 GB card still has more than GPU_FREE_MIB in use."""
     try:
@@ -97,17 +111,56 @@ def _gpu_busy() -> bool:
     return False
 
 
+COMFYUI_PROC = "venv/bin/python main.py --listen 127.0.0.1 --port 8188"
+COMFYUI_DIR = os.environ.get("SLOP_COMFYUI_DIR", os.path.expanduser("~/ComfyUI"))
+
+
+def teardown(timeout_s: float = 600.0) -> None:
+    """Kill the ComfyUI process and wait until the A4000s are actually free. A ComfyUI
+    that just finished a render keeps the H3 model on the GPUs; if the orchestrator
+    model loads on top of that, it splits onto CPU and runs slow (the post-render
+    degradation). ComfyUI is a per-render process for this reason."""
+    try:
+        subprocess.run(["pkill", "-f", COMFYUI_PROC], capture_output=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    t0 = time.time()
+    while _gpu_busy():
+        if time.time() - t0 > timeout_s:
+            raise ProviderError(f"the A4000s did not free up within {timeout_s:.0f}s after tearing down ComfyUI")
+        time.sleep(5)
+
+
+def ensure_running(timeout_s: float = 300.0) -> None:
+    """Start a fresh ComfyUI if none is up (a fresh process per render avoids stale GPU
+    allocations from a previously failed render)."""
+    if reachable():
+        return
+    log = open("/tmp/comfyui.log", "a")
+    subprocess.Popen([os.path.join(COMFYUI_DIR, "venv/bin/python"), "main.py",
+                      "--listen", "127.0.0.1", "--port", "8188"],
+                     cwd=COMFYUI_DIR, stdout=log, stderr=log)
+    t0 = time.time()
+    while not reachable():
+        if time.time() - t0 > timeout_s:
+            raise ProviderError(f"ComfyUI did not come up at {base_url()} within {timeout_s:.0f}s")
+        time.sleep(5)
+
+
 def handoff(timeout_s: float = 1200.0) -> None:
-    """Free the A4000s: stop the orchestrator LLM, then WAIT until the cards are actually
-    free. `ollama stop` returns immediately, but the weights linger until keep-alive
-    expires (and an active session reloads them on every request) — submitting before
-    they are gone OOMs the text encoder."""
-    model = os.environ.get("SLOP_OLLAMA_HANDOFF_MODEL", "qwen3.8-mtp-draft3")
-    if model:
+    """Free the A4000s: stop the loaded Ollama model(s), then WAIT until the cards are
+    actually free. `ollama stop` returns immediately, but the weights linger until
+    keep-alive expires (and an active session reloads them on every request) — submitting
+    before they are gone OOMs the text encoder. By default ALL loaded models are stopped
+    (the production orchestrator, Qwen4, must also be off the cards); set
+    SLOP_OLLAMA_HANDOFF_MODEL to stop only one."""
+    model = os.environ.get("SLOP_OLLAMA_HANDOFF_MODEL", "")
+    names = [model] if model else _loaded_models()
+    for name in names:
         try:
-            subprocess.run(["ollama", "stop", model], capture_output=True, timeout=60)
+            subprocess.run(["ollama", "stop", name], capture_output=True, timeout=60)
         except (OSError, subprocess.TimeoutExpired) as e:
-            raise ProviderError(f"could not run `ollama stop {model}` (the A4000s must be free for H3): {e}") from e
+            raise ProviderError(f"could not stop {name} (the A4000s must be free for H3): {e}") from e
     t0 = time.time()
     while _gpu_busy():
         if time.time() - t0 > timeout_s:
@@ -171,10 +224,9 @@ def build_workflow(c: dict, *, ref_image: str, ref_audio: str) -> dict:
 
 def submit(pdir: Path, c: dict) -> tuple[str, dict]:
     """Stage the inputs, build the workflow, submit to ComfyUI; return (prompt_id, workflow)."""
-    if not reachable():
-        raise ProviderError(f"ComfyUI is not reachable at {base_url()} — start it (cd ~/ComfyUI && "
-                            "venv/bin/python main.py --listen 127.0.0.1 --port 8188)")
-    handoff()
+    teardown()      # kill any ComfyUI holding GPU memory from a previous render
+    handoff()       # stop the loaded Ollama model(s) and wait for the A4000s to free
+    ensure_running()  # fresh ComfyUI process
     ref_image, ref_audio = _stage(pdir, c)
     wf = build_workflow(c, ref_image=ref_image, ref_audio=ref_audio)
     data = json.loads(_http("POST", "/prompt", {"prompt": wf,
@@ -200,8 +252,10 @@ def poll_wait(prompt_id: str, wait_s: float = 0.0, sleep=None) -> dict:
         status = entry.get("status") or {}
         if status.get("status_str") == "error":
             entry["_error"] = status.get("messages")
+            teardown()
             return entry
         if status.get("completed"):
+            teardown()
             return entry
         if wait_s and time.time() - t0 >= wait_s:
             return entry
