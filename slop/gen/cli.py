@@ -526,7 +526,7 @@ def register(sub) -> None:
                    help="prompt grammar (default by kind: sung short, motion screenplay; docs/60-clips.md §4)")
     p.add_argument("--window", choices=["clean", "vocal", "mix"],
                    help="@Audio1: clean vocal (sung default), raw vocal stem, or the mix (motion default)")
-    p.add_argument("--provider", choices=["openrouter", "higgsfield"]); p.add_argument("--model")
+    p.add_argument("--provider", choices=["openrouter", "higgsfield", "local"]); p.add_argument("--model")
     p.add_argument("--res", choices=["480p", "720p", "1080p"]); p.add_argument("--force", action="store_true")
     p.add_argument("--words", help="sung: quote only these words (her words only; the clean window holds just them)")
     p.set_defaults(func=cmd_clip_new)

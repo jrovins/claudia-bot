@@ -1,0 +1,199 @@
+"""Local provider: H3 Ref2VA video through the local ComfyUI HTTP API (submit-then-poll, like OpenRouter but free).
+
+The clip's start plate is the reference image, the song window is the reference audio; H3 sings to it and
+generates its own soundtrack (verified in the 2026-12-12 smoke test) — so `slop clip sync` (avsync) decides
+how much of the take stays in the cut. No tunnel, no hosting, no money: the only cost is time on the two
+A4000s, and one H3 render runs at a time (one ComfyUI process).
+
+Env:
+  SLOP_COMFYUI_URL          base URL (default http://127.0.0.1:8188)
+  SLOP_COMFYUI_INPUT_DIR    ComfyUI input dir (default ~/ComfyUI/input)
+  SLOP_OLLAMA_HANDOFF_MODEL model to `ollama stop` before a render (default qwen3.8-mtp-draft3; "" disables)
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import time
+import urllib.request
+from pathlib import Path
+
+from ..config import SlopError
+from . import store
+
+FPS = 24
+H3_MIN_FRAMES = 124            # trained minimum; shorter clips pad to this and the cut happens at the edit
+H3_MAX_FRAMES = 362
+MODEL = "h3-ref2va"
+UNET = "minimax_h3_ref2va_pruned_int8_convrot.safetensors"
+CLIP_NAME = "qwen3vl_32b_minimax_h3_int8_convrot.safetensors"
+VIDEO_VAE = "minimax_h3_video_vae_fp16.safetensors"
+AUDIO_VAE = "minimax_h3_audio_vae_fp32.safetensors"
+SAVE_NODE = "15"               # SaveVideo node id in the workflow below
+
+
+def base_url() -> str:
+    return os.environ.get("SLOP_COMFYUI_URL", "http://127.0.0.1:8188")
+
+
+def input_dir() -> Path:
+    return Path(os.environ.get("SLOP_COMFYUI_INPUT_DIR", str(Path.home() / "ComfyUI" / "input")))
+
+
+def _http(method: str, path: str, data: dict | None = None, timeout: int = 60) -> bytes:
+    url = base_url() + path
+    body = json.dumps(data).encode() if data is not None else None
+    req = urllib.request.Request(url, data=body, method=method,
+                                 headers={"Content-Type": "application/json"} if body else {})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.read()
+    except urllib.error.HTTPError as e:
+        raise ProviderError(f"ComfyUI {method} {path} -> HTTP {e.code}: {e.read()[:400]!r}") from e
+    except (urllib.error.URLError, ConnectionError, TimeoutError) as e:
+        raise ProviderError(f"ComfyUI {method} {path} unreachable: {e}") from e
+
+
+class ProviderError(Exception):
+    pass
+
+
+def reachable() -> bool:
+    try:
+        _http("GET", "/system_stats", timeout=5)
+        return True
+    except ProviderError:
+        return False
+
+
+def weight_cache_warm() -> bool:
+    """True when a ComfyUI process already holds the H3 weight cache (a render in this process
+    skips the ~150 s cold fill)."""
+    try:
+        data = json.loads(_http("GET", "/object_info/H3MultiStream", timeout=5))
+        return bool(data)          # node present; true warmth is only known in-process, this is the cheap proxy
+    except ProviderError:
+        return False
+
+
+def handoff() -> None:
+    """Free the A4000s: stop the orchestrator LLM (Ollama auto-reloads it on the next request)."""
+    model = os.environ.get("SLOP_OLLAMA_HANDOFF_MODEL", "qwen3.8-mtp-draft3")
+    if not model:
+        return
+    try:
+        subprocess.run(["ollama", "stop", model], capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ProviderError(f"could not run `ollama stop {model}` (the A4000s must be free for H3): {e}") from e
+
+
+def _stage(pdir: Path, c: dict) -> tuple[str, str]:
+    """Copy the start plate and the song window into ComfyUI's input dir; return their input names."""
+    in_dir = input_dir()
+    in_dir.mkdir(parents=True, exist_ok=True)
+    start = store.absp(pdir, c.get("start"))
+    if not (start and Path(start).is_file()):
+        raise ProviderError(f"{c['id']} has no start plate on disk ({c.get('start')})")
+    window = (c.get("window") or {}).get("wav") or (c.get("window") or {}).get("file")
+    if not (window and Path(window).is_file()):
+        raise ProviderError(f"{c['id']} has no song window file ({window})")
+    img = in_dir / f"claudia_{c['id']}_start{Path(start).suffix}"
+    aud = in_dir / f"claudia_{c['id']}_window.wav"
+    shutil.copyfile(start, img)
+    shutil.copyfile(window, aud)
+    return img.name, aud.name
+
+
+def build_workflow(c: dict, *, ref_image: str, ref_audio: str) -> dict:
+    """Map a locked clip onto the H3 Ref2VA graph (the smoke-test topology)."""
+    dur = int(c["body"].get("duration") or 5)
+    length = max(H3_MIN_FRAMES, min(H3_MAX_FRAMES, dur * FPS))
+    prompt = (c["body"].get("prompt") or "").strip()
+    if "<Picture 1>" not in prompt:
+        prompt = prompt + " The woman matches <Picture 1> and sings to <Audio 1>."
+    return {
+        "1":  {"class_type": "UNETLoader", "inputs": {"unet_name": UNET, "weight_dtype": "default"}},
+        "2":  {"class_type": "CLIPLoader", "inputs": {"clip_name": CLIP_NAME, "type": "minimax"}},
+        "3":  {"class_type": "VAELoader", "inputs": {"vae_name": VIDEO_VAE}},
+        "4":  {"class_type": "VAELoader", "inputs": {"vae_name": AUDIO_VAE}},
+        "5":  {"class_type": "LoadImage", "inputs": {"image": ref_image}},
+        "6":  {"class_type": "LoadAudio", "inputs": {"audio": ref_audio}},
+        "7":  {"class_type": "H3MultiStream", "inputs": {
+            "model": ["1", 0], "enabled": True, "second_gpu": -1, "exchange": "host",
+            "exchange_chunks": 0, "sparse_attention": False, "dynamic_vram": "keep",
+            "vram_block_cache": False, "vram_reserve_gb": 2.0, "sparse_vsa": False,
+            "weight_cache": True, "cache_ram_reserve_gb": 0.0}},
+        "8":  {"class_type": "MiniMaxH3ReferenceToVideo", "inputs": {
+            "clip": ["2", 0], "prompt": prompt, "width": 1344, "height": 768, "length": length,
+            "ref_image_size": "match", "vae": ["3", 0], "audio_vae": ["4", 0],
+            "ref_images": [["5", 0]], "ref_audios": [["6", 0]]}},
+        "11": {"class_type": "KSampler", "inputs": {
+            "model": ["7", 0], "seed": int(c.get("seed") or 42), "steps": 8, "cfg": 1.0,
+            "sampler_name": "euler", "scheduler": "beta", "positive": ["8", 0],
+            "negative": ["16", 0], "latent_image": ["8", 1], "denoise": 1.0}},
+        "12": {"class_type": "VAEDecode", "inputs": {"samples": ["11", 0], "vae": ["3", 0]}},
+        "13": {"class_type": "VAEDecodeAudio", "inputs": {"samples": ["11", 0], "vae": ["4", 0]}},
+        "14": {"class_type": "CreateVideo", "inputs": {"images": ["12", 0], "fps": float(FPS), "audio": ["13", 0]}},
+        "15": {"class_type": "SaveVideo", "inputs": {"video": ["14", 0], "filename_prefix": f"claudia/{c['id']}",
+                                                    "format": "mp4"}},
+        "16": {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["2", 0]}},
+    }
+
+
+def submit(pdir: Path, c: dict) -> tuple[str, dict]:
+    """Stage the inputs, build the workflow, submit to ComfyUI; return (prompt_id, workflow)."""
+    if not reachable():
+        raise ProviderError(f"ComfyUI is not reachable at {base_url()} — start it (cd ~/ComfyUI && "
+                            "venv/bin/python main.py --listen 127.0.0.1 --port 8188)")
+    handoff()
+    ref_image, ref_audio = _stage(pdir, c)
+    wf = build_workflow(c, ref_image=ref_image, ref_audio=ref_audio)
+    data = json.loads(_http("POST", "/prompt", {"prompt": wf,
+                                                "extra_data": {"preview_method": "latent2rgb"}}))
+    if "error" in data:
+        raise ProviderError("ComfyUI rejected the workflow: " + json.dumps(data["error"])[:600])
+    return data["prompt_id"], wf
+
+
+def poll_status(prompt_id: str) -> dict:
+    """One poll of /history/<id>; returns the entry ({} while the job is not recorded yet)."""
+    data = json.loads(_http("GET", f"/history/{prompt_id}"))
+    return data.get(prompt_id) or {}
+
+
+def poll_wait(prompt_id: str, wait_s: float = 0.0, sleep=None) -> dict:
+    """Poll until terminal or wait_s elapses; returns the history entry (or the last one seen)."""
+    sleep = sleep or time.sleep
+    t0 = time.time()
+    entry = {}
+    while True:
+        entry = poll_status(prompt_id)
+        status = entry.get("status") or {}
+        if status.get("status_str") == "error":
+            entry["_error"] = status.get("messages")
+            return entry
+        if status.get("completed"):
+            return entry
+        if wait_s and time.time() - t0 >= wait_s:
+            return entry
+        sleep(10)
+
+
+def download_output(entry: dict, out: Path) -> Path:
+    """Fetch the SaveVideo node's MP4 into `out`."""
+    outs = (entry.get("outputs") or {}).get(SAVE_NODE) or {}
+    files = []
+    for v in outs.values():
+        if isinstance(v, list):
+            files += [f for f in v if isinstance(f, dict) and f.get("filename")]
+    if not files:
+        raise ProviderError("ComfyUI finished but the SaveVideo node produced no file: " + json.dumps(outs)[:300])
+    f = files[0]
+    url = (base_url() + "/view?filename=" + f["filename"] + "&subfolder=" + f.get("subfolder", "")
+           + "&type=" + f.get("type", "output"))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with urllib.request.urlopen(url, timeout=120) as r, open(out, "wb") as fh:
+        shutil.copyfileobj(r, fh)
+    return out

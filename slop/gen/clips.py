@@ -83,6 +83,7 @@ from pathlib import Path
 from .. import ledger
 from ..config import SlopError, load_project
 from ..sync.songdata import CLEAN_LO, SongData, norm_compact
+from . import comfyui as _comfyui
 from . import higgsfield as hf
 from . import hosting
 from . import models as reg
@@ -778,8 +779,8 @@ def set_fields(pdir: Path, cid: str, *, prompt: str | None = None, requote: bool
     if model:
         c["model"] = model; changed.append("model")
     if provider:
-        if provider not in ("openrouter", "higgsfield"):
-            raise SlopError("--provider must be openrouter or higgsfield")
+        if provider not in ("openrouter", "higgsfield", "local"):
+            raise SlopError("--provider must be openrouter, higgsfield or local")
         c["provider"] = provider; changed.append("provider")
         if provider == "higgsfield" and not sung and c.get("frame") != "first" and not frame:
             warns.append(f"on Higgsfield a motion clip can keep the plate's exact composition AND the audio: slop clip set "
@@ -1262,8 +1263,8 @@ def submit(pdir: Path, cid: str, *, provider: str | None = None, yes: bool = Fal
     project = proj(pdir)
     flags = ""
     if provider and provider != c.get("provider"):
-        if provider not in ("openrouter", "higgsfield"):
-            raise SlopError("--provider must be openrouter or higgsfield")
+        if provider not in ("openrouter", "higgsfield", "local"):
+            raise SlopError("--provider must be openrouter, higgsfield or local")
         c["provider"] = provider
         flags += f" --provider {provider}"
     if dry:
@@ -1293,6 +1294,8 @@ def submit(pdir: Path, cid: str, *, provider: str | None = None, yes: bool = Fal
         raise SlopError(f"{cid} is not ready:\n  - " + "\n  - ".join(probs))
     if c["provider"] == "higgsfield":
         return _submit_higgsfield(pdir, c, yes=yes, resolution=res)
+    if c["provider"] == "local":
+        return _submit_local(pdir, c, yes=yes)
     send = {**c, "body": {**c["body"], "resolution": res}}
     warnings: list[str] = []
     audio_url = None
@@ -1427,6 +1430,29 @@ def _submit_higgsfield(pdir: Path, c: dict, *, yes: bool, resolution: str | None
                     + "".join("\n  ! " + w for w in req.get("warnings", []))}
 
 
+def _submit_local(pdir: Path, c: dict, *, yes: bool) -> dict:
+    """Local H3 render: stage the plate + window, submit to ComfyUI, record a $0 take."""
+    cid = c["id"]
+    dur = int(c["body"].get("duration") or 5)
+    est_min = 4 if _comfyui.weight_cache_warm() else 12      # warm ~4 min, cold ~12 min (smoke test)
+    ledger.check_budget(pdir, "local", add_usd=0.0, yes=yes)
+    try:
+        prompt_id, wf = _comfyui.submit(pdir, c)
+    except _comfyui.ProviderError as e:
+        return _record_submit_error(pdir, c, e, _comfyui.MODEL, 0.0, {}, None)
+    tk = _new_take(c, provider="local", id=prompt_id, status="submitted", model=_comfyui.MODEL,
+                   est_usd=0.0, time_est_min=est_min, body={"workflow": "h3-ref2va", "frames": wf["8"]["inputs"]["length"]},
+                   ref_audio=(c.get("window") or {}).get("wav"))
+    c["status"] = "submitted"
+    store.save(pdir, c)
+    ledger.record(pdir, provider="local", model=_comfyui.MODEL, kind="video", est_usd=0.0, request_id=prompt_id,
+                  status="submitted", units={"clip": cid, "take": tk["n"], "duration": dur},
+                  note="local H3 render (no API cost; time on both A4000s)")
+    return {"clip": cid, "take": tk["n"], "job": prompt_id, "est_usd": 0.0, "warnings": [],
+            "text": f"{cid} take {tk['n']} submitted to local ComfyUI ({_comfyui.MODEL}, {dur} s, "
+                    f"~{est_min} min on both A4000s): slop clip poll {cid} --wait 900"}
+
+
 @project_hints
 def finalize(pdir: Path, cid: str, take_n: int, *, yes: bool = False, dry: bool = False, again: bool = False) -> dict:
     """`slop clip submit CLIP --provider higgsfield --finalize-from TAKE`: the request that finalizes a kept 480p
@@ -1550,7 +1576,8 @@ def poll(pdir: Path, cids: list[str] | None = None, *, wait_s: float = 0.0, job_
     client = client or (OpenRouter() if any(_pending_or(c) for c in clips) else None)
     for c in clips:
         tk = _pending_or(c)
-        if not tk:
+        ltk = _pending_local(c)
+        if not tk and not ltk:
             hfk = next((t for t in reversed(c.get("takes") or []) if t.get("provider") == "higgsfield"
                         and t.get("status") in ("requested", "pending")), None)
             unk = store.unknown_take(c)
@@ -1564,6 +1591,28 @@ def poll(pdir: Path, cids: list[str] | None = None, *, wait_s: float = 0.0, job_
             results.append({"clip": c["id"], "status": c.get("status"), **({"take": unk["n"], "job_status": "unknown"}
                                                                            if unk else {})})
             lines.append(msg); continue
+        if ltk:
+            entry = _comfyui.poll_wait(ltk["id"], wait_s, sleep=sleep)
+            status = entry.get("status") or {}
+            if entry.get("_error"):
+                ltk.update(status="failed", error=json.dumps(entry["_error"])[:600])
+                c["status"] = "locked"
+                lines.append(f"{c['id']}: take {ltk['n']} failed: {ltk['error']}")
+            elif status.get("completed"):
+                out = store.take_path(pdir, c["id"], ltk["n"])
+                _comfyui.download_output(entry, out)
+                ltk.update(status="delivered", file=store.rel(pdir, out), delivered=store.now(),
+                           cost_usd=0.0, sha1=store.file_sha1(out))
+                c["status"] = "delivered"
+                lines.append(f"{c['id']}: take {ltk['n']} delivered -> {ltk['file']}; "
+                             + (f"next: slop clip sync {c['id']}" if c["kind"] == "sung" else "motion take: review it"))
+            else:
+                lines.append(f"{c['id']}: take {ltk['n']} still rendering (~{ltk.get('time_est_min', '?')} min) — "
+                             f"slop clip poll {c['id']} --wait 900")
+            store.save(pdir, c)
+            results.append({"clip": c["id"], "take": ltk["n"], "status": ltk.get("status"),
+                            "file": ltk.get("file"), "cost_usd": 0.0})
+            continue
         kw = {"sleep": sleep} if sleep else {}
         stt = vid.wait(client, tk["id"], tk.get("polling_url"), wait_s, **kw)
         state = stt.get("status")
@@ -1614,6 +1663,13 @@ def poll(pdir: Path, cids: list[str] | None = None, *, wait_s: float = 0.0, job_
 def _pending_or(c: dict) -> dict | None:
     for tk in reversed(c.get("takes") or []):
         if tk.get("provider") == "openrouter" and tk.get("status") == "submitted" and tk.get("id"):
+            return tk
+    return None
+
+
+def _pending_local(c: dict) -> dict | None:
+    for tk in reversed(c.get("takes") or []):
+        if tk.get("provider") == "local" and tk.get("status") == "submitted" and tk.get("id"):
             return tk
     return None
 
