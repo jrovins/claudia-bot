@@ -33,8 +33,10 @@ CHECKPOINT = "yue2_3b_int8_convrot.safetensors"
 AUDIO_ENCODER = "sheetsage2_bf16.safetensors"
 SAVE_NODE = "10"               # SaveAudioAdvanced node id in the workflow below
 
-# time estimates (minutes) until measured on this machine (B.5 will profile them)
-EST_MIN = {"clip": 3, "full": 12}
+# measured on this machine (B.5, 2026-12-13): 30-90 s songs take 65-86 s including the
+# cold ComfyUI start + hand-off; ~4.5 GB on one A4000, flat 45-90 s. A 3-5 min full song
+# is untested.
+EST_MIN = {"clip": 2, "full": 5}
 
 
 def build_workflow(*, style: str, lyrics: str, seconds: float, seed: int,

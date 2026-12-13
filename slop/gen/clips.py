@@ -1434,7 +1434,7 @@ def _submit_local(pdir: Path, c: dict, *, yes: bool) -> dict:
     """Local H3 render: stage the plate + window, submit to ComfyUI, record a $0 take."""
     cid = c["id"]
     dur = int(c["body"].get("duration") or 5)
-    est_min = 4 if _comfyui.weight_cache_warm() else 12      # warm ~4 min, cold ~12 min (smoke test)
+    est_min = 4 if _comfyui.weight_cache_warm() else 13      # measured (B.5): 750 s cold (124 frames, both A4000s); warm ~4 min
     ledger.check_budget(pdir, "local", add_usd=0.0, yes=yes)
     try:
         prompt_id, wf = _comfyui.submit(pdir, c)
