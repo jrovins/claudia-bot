@@ -174,6 +174,39 @@ def ensure_running(timeout_s: float = 300.0) -> None:
         time.sleep(5)
 
 
+def _check_ollama_router() -> None:
+    """The respawning router must be the systemd one (it carries CUDA_VISIBLE_DEVICES=1,2;
+    a manually-started router has no env and can park the model on the Quadro K1200, which
+    then never frees for the render). Check the router's parent (systemd = pid 1); if the
+    env is readable, also require CUDA_VISIBLE_DEVICES=1,2. The provider cannot restart the
+    service itself (no sudo) — it refuses with the exact fix."""
+    try:
+        out = subprocess.run(["pgrep", "-f", "ollama serve"], capture_output=True, text=True, timeout=15).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return
+    pids = out.split()
+    if not pids:
+        return
+    pid = pids[0]
+    try:
+        with open(f"/proc/{pid}/stat") as fh:
+            ppid = fh.read().split(") ")[1].split()[1]
+        if ppid != "1":
+            raise ProviderError(f"the Ollama router (pid {pid}) is not under systemd (ppid {ppid}): a manually-started "
+                                "router has no CUDA_VISIBLE_DEVICES=1,2 and can load the model onto the Quadro K1200. "
+                                "Fix: sudo systemctl restart ollama, then re-run the render")
+    except OSError:
+        return
+    try:
+        with open(f"/proc/{pid}/environ", "rb") as fh:
+            env = fh.read().decode("utf-8", "replace")
+    except OSError:
+        return                                    # env not readable without sudo: the ppid check is the proxy
+    if "CUDA_VISIBLE_DEVICES=1,2" not in env:
+        raise ProviderError(f"the Ollama router (pid {pid}) has no CUDA_VISIBLE_DEVICES=1,2 in its env: it can load the "
+                            "model onto the Quadro K1200. Fix: sudo systemctl restart ollama, then re-run the render")
+
+
 def handoff(timeout_s: float = 1200.0) -> None:
     """Free the A4000s: stop the loaded Ollama model(s), then WAIT until the cards are
     actually free. `ollama stop` returns immediately, but the weights linger until
@@ -188,6 +221,7 @@ def handoff(timeout_s: float = 1200.0) -> None:
             subprocess.run(["ollama", "stop", name], capture_output=True, timeout=60)
         except (OSError, subprocess.TimeoutExpired) as e:
             raise ProviderError(f"could not stop {name} (the A4000s must be free for H3): {e}") from e
+    _check_ollama_router()
     t0 = time.time()
     while _gpu_busy():
         if time.time() - t0 > timeout_s:
