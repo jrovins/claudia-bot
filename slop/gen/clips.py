@@ -1442,7 +1442,8 @@ def _submit_local(pdir: Path, c: dict, *, yes: bool) -> dict:
         return _record_submit_error(pdir, c, e, _comfyui.MODEL, 0.0, {}, None)
     tk = _new_take(c, provider="local", id=prompt_id, status="submitted", model=_comfyui.MODEL,
                    est_usd=0.0, time_est_min=est_min, body={"workflow": "h3-ref2va", "frames": wf["8"]["inputs"]["length"]},
-                   ref_audio=(c.get("window") or {}).get("wav"))
+                   ref_audio=(c.get("window") or {}).get("wav"),
+                   **({"needs_sync": True} if c.get("kind") == "sung" else {}))   # H3 sings its own track: sync measures where it followed the window
     c["status"] = "submitted"
     store.save(pdir, c)
     ledger.record(pdir, provider="local", model=_comfyui.MODEL, kind="video", est_usd=0.0, request_id=prompt_id,
@@ -1605,7 +1606,8 @@ def poll(pdir: Path, cids: list[str] | None = None, *, wait_s: float = 0.0, job_
                            cost_usd=0.0, sha1=store.file_sha1(out))
                 c["status"] = "delivered"
                 lines.append(f"{c['id']}: take {ltk['n']} delivered -> {ltk['file']}; "
-                             + (f"next: slop clip sync {c['id']}" if c["kind"] == "sung" else "motion take: review it"))
+                             + (f"next: slop clip sync {c['id']} — H3 generated its own track, so sync finds where it "
+                                f"followed the window (not a copy)" if c["kind"] == "sung" else "motion take: review it"))
             else:
                 lines.append(f"{c['id']}: take {ltk['n']} still rendering (~{ltk.get('time_est_min', '?')} min) — "
                              f"slop clip poll {c['id']} --wait 900")
