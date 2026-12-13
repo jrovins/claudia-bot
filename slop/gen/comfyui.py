@@ -270,7 +270,9 @@ def poll_status(prompt_id: str) -> dict:
 
 
 def poll_wait(prompt_id: str, wait_s: float = 0.0, sleep=None) -> dict:
-    """Poll until terminal or wait_s elapses; returns the history entry (or the last one seen)."""
+    """Poll until terminal or wait_s elapses; returns the history entry (or the last one
+    seen). The caller downloads the output BEFORE tearing down ComfyUI (the file is
+    fetched over HTTP from the running process)."""
     sleep = sleep or time.sleep
     t0 = time.time()
     entry = {}
@@ -279,10 +281,8 @@ def poll_wait(prompt_id: str, wait_s: float = 0.0, sleep=None) -> dict:
         status = entry.get("status") or {}
         if status.get("status_str") == "error":
             entry["_error"] = status.get("messages")
-            teardown()
             return entry
         if status.get("completed"):
-            teardown()
             return entry
         if wait_s and time.time() - t0 >= wait_s:
             return entry

@@ -109,6 +109,7 @@ def generate(pdir: Path, *, style: str, lyrics: str = "", seconds: float = 30.0,
     ad = pdir / "audio"; ad.mkdir(parents=True, exist_ok=True)
     flac = ad / f"yue2-{next_n(ad, 'yue2')}.flac"
     comfyui.download_output(entry, flac, save_node=SAVE_NODE)
+    comfyui.teardown()
     out = {"flac": str(flac), "model": MODEL, "cost_usd": 0.0, "est_usd": 0.0,
            "mode": "cover" if ref_name else "original", "seconds": seconds}
     if as_song:

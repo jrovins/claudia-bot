@@ -1596,12 +1596,14 @@ def poll(pdir: Path, cids: list[str] | None = None, *, wait_s: float = 0.0, job_
             entry = _comfyui.poll_wait(ltk["id"], wait_s, sleep=sleep)
             status = entry.get("status") or {}
             if entry.get("_error"):
+                _comfyui.teardown()
                 ltk.update(status="failed", error=json.dumps(entry["_error"])[:600])
                 c["status"] = "locked"
                 lines.append(f"{c['id']}: take {ltk['n']} failed: {ltk['error']}")
             elif status.get("completed"):
                 out = store.take_path(pdir, c["id"], ltk["n"])
                 _comfyui.download_output(entry, out)
+                _comfyui.teardown()
                 ltk.update(status="delivered", file=store.rel(pdir, out), delivered=store.now(),
                            cost_usd=0.0, sha1=store.file_sha1(out))
                 c["status"] = "delivered"
