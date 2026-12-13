@@ -50,7 +50,7 @@ def build_workflow(*, style: str, lyrics: str, seconds: float, seed: int,
             "clip": ["1", 1], "style": style.strip(), "lyrics": lyrics.strip(), "abc": "",
             "seed": seed, "mode": "melody" if ref_audio else "full", "max_duration": seconds,
             "temperature": 1.0, "top_p": 0.95, "top_k": 100, "repetition_penalty": 1.2}},
-        "18": {"class_type": "ConditioningZeroOut", "inputs": {}},
+        "18": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["25", 0]}},
         "5":  {"class_type": "EmptyYuE2LatentAudio", "inputs": {"seconds": seconds, "batch_size": 1}},
         "8":  {"class_type": "KSampler", "inputs": {
             "model": ["1", 0], "seed": seed, "steps": 32, "cfg": 1.0,
@@ -108,7 +108,7 @@ def generate(pdir: Path, *, style: str, lyrics: str = "", seconds: float = 30.0,
         raise SlopError("YuE2 render did not complete in time")
     ad = pdir / "audio"; ad.mkdir(parents=True, exist_ok=True)
     flac = ad / f"yue2-{next_n(ad, 'yue2')}.flac"
-    comfyui.download_output(entry, flac)
+    comfyui.download_output(entry, flac, save_node=SAVE_NODE)
     out = {"flac": str(flac), "model": MODEL, "cost_usd": 0.0, "est_usd": 0.0,
            "mode": "cover" if ref_name else "original", "seconds": seconds}
     if as_song:

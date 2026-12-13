@@ -289,15 +289,24 @@ def poll_wait(prompt_id: str, wait_s: float = 0.0, sleep=None) -> dict:
         sleep(10)
 
 
-def download_output(entry: dict, out: Path) -> Path:
-    """Fetch the SaveVideo node's MP4 into `out`."""
-    outs = (entry.get("outputs") or {}).get(SAVE_NODE) or {}
-    files = []
-    for v in outs.values():
-        if isinstance(v, list):
-            files += [f for f in v if isinstance(f, dict) and f.get("filename")]
+def download_output(entry: dict, out: Path, save_node: str = SAVE_NODE) -> Path:
+    """Fetch a save node's output file into `out`. Prefers `save_node` (the workflow's
+    SaveVideo/SaveAudio id); if that produced nothing, scans all nodes' outputs for a
+    file (providers with different save-node ids)."""
+    def files_of(outs: dict) -> list:
+        files = []
+        for v in outs.values():
+            if isinstance(v, list):
+                files += [f for f in v if isinstance(f, dict) and f.get("filename")]
+        return files
+    files = files_of((entry.get("outputs") or {}).get(save_node) or {})
     if not files:
-        raise ProviderError("ComfyUI finished but the SaveVideo node produced no file: " + json.dumps(outs)[:300])
+        for nid, outs in (entry.get("outputs") or {}).items():
+            files = files_of(outs)
+            if files:
+                break
+    if not files:
+        raise ProviderError("ComfyUI finished but no save node produced a file: " + json.dumps(entry.get("outputs") or {})[:300])
     f = files[0]
     url = (base_url() + "/view?filename=" + f["filename"] + "&subfolder=" + f.get("subfolder", "")
            + "&type=" + f.get("type", "output"))
