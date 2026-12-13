@@ -21,6 +21,7 @@ import urllib.request
 from pathlib import Path
 
 from ..config import SlopError
+from ..gpu import config as gpc
 from . import store
 
 FPS = 24
@@ -78,14 +79,11 @@ def weight_cache_warm() -> bool:
         return False
 
 
-GPU_FREE_MIB = 2000            # a 16 GB card counts as free below this
-
-# NOTE (configurability): the render-GPU selection is hardcoded by size (>= 16 GB) in
-# _gpu_busy() and _foreign_gpu_apps() — it assumes the A4000s are the only large cards.
-# Full design for a single-source-of-truth GPU config (SLOP_GPU_UUIDS / min-VRAM
-# auto-detect, UUID-keyed like slop/gpu/): research/gpu_config_single_source.md.
-# The Ollama router's CUDA_VISIBLE_DEVICES is already machine-specific and
-# index-agnostic in _check_ollama_router().
+# Render-GPU selection: single source of truth in slop/gpu/config.py
+# (SLOP_GPU_UUIDS / SLOP_GPU_INDICES env, else auto-detect cards >= 16 GB; UUID-keyed,
+# stable across index changes). Design: research/gpu_config_single_source.md.
+# The Ollama router's CUDA_VISIBLE_DEVICES stays machine config; the router check is
+# index-agnostic (_check_ollama_router).
 
 
 def _loaded_models() -> list[str]:
@@ -103,19 +101,12 @@ def _loaded_models() -> list[str]:
 
 
 def _gpu_busy() -> bool:
-    """True while any 16 GB card still has more than GPU_FREE_MIB in use."""
-    try:
-        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.used,memory.total",
-                              "--format=csv,noheader,nounits"],
-                             capture_output=True, text=True, timeout=30).stdout
-    except (OSError, subprocess.TimeoutExpired):
+    """True while any render GPU still has more than the free threshold in use."""
+    cfg = gpc.load()
+    gpus = gpc.render_gpus(cfg)
+    if not gpus:
         return True
-    for line in out.strip().splitlines():
-        parts = [p.strip() for p in line.split(",")]
-        if len(parts) == 2 and parts[1].isdigit() and int(parts[1]) >= 16000:
-            if int(parts[0]) > GPU_FREE_MIB:
-                return True
-    return False
+    return any(g["used_mib"] > cfg.free_mib for g in gpus)
 
 
 COMFYUI_PROC = "venv/bin/python main.py --listen 127.0.0.1 --port 8188"
@@ -123,25 +114,19 @@ COMFYUI_DIR = os.environ.get("SLOP_COMFYUI_DIR", os.path.expanduser("~/ComfyUI")
 
 
 def _foreign_gpu_apps() -> list[str]:
-    """Compute apps OTHER than Ollama's llama-server on the 16 GB cards (i.e. ComfyUI or
-    anything else holding A4000 VRAM)."""
+    """Compute apps OTHER than Ollama's llama-server on the render GPUs (i.e. ComfyUI or
+    anything else holding their VRAM)."""
     try:
-        gpus = subprocess.run(["nvidia-smi", "--query-gpu=index,uuid,memory.total",
-                               "--format=csv,noheader,nounits"],
-                              capture_output=True, text=True, timeout=30).stdout
-        big = {}
-        for line in gpus.strip().splitlines():
-            parts = [x.strip() for x in line.split(",")]
-            if len(parts) == 3 and parts[2].isdigit() and int(parts[2]) >= 16000:
-                big[parts[1]] = parts[0]
+        cfg = gpc.load()
+        idx = {g["uuid"]: g["index"] for g in gpc.render_gpus(cfg)}
         apps = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,gpu_uuid,process_name,used_memory",
                                "--format=csv,noheader"],
                               capture_output=True, text=True, timeout=30).stdout
         out = []
         for line in apps.strip().splitlines():
             parts = [x.strip() for x in line.split(",")]
-            if len(parts) >= 3 and parts[1] in big and "llama-server" not in parts[2]:
-                out.append(f"pid {parts[0]} {parts[2]} (GPU {big[parts[1]]})")
+            if len(parts) >= 3 and parts[1] in idx and "llama-server" not in parts[2]:
+                out.append(f"pid {parts[0]} {parts[2]} (GPU {idx[parts[1]]})")
         return out
     except (OSError, subprocess.TimeoutExpired):
         return ["(nvidia-smi unavailable)"]
