@@ -78,15 +78,42 @@ def weight_cache_warm() -> bool:
         return False
 
 
-def handoff() -> None:
-    """Free the A4000s: stop the orchestrator LLM (Ollama auto-reloads it on the next request)."""
-    model = os.environ.get("SLOP_OLLAMA_HANDOFF_MODEL", "qwen3.8-mtp-draft3")
-    if not model:
-        return
+GPU_FREE_MIB = 2000            # a 16 GB card counts as free below this
+
+
+def _gpu_busy() -> bool:
+    """True while any 16 GB card still has more than GPU_FREE_MIB in use."""
     try:
-        subprocess.run(["ollama", "stop", model], capture_output=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise ProviderError(f"could not run `ollama stop {model}` (the A4000s must be free for H3): {e}") from e
+        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.used,memory.total",
+                              "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    for line in out.strip().splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) == 2 and parts[1].isdigit() and int(parts[1]) >= 16000:
+            if int(parts[0]) > GPU_FREE_MIB:
+                return True
+    return False
+
+
+def handoff(timeout_s: float = 1200.0) -> None:
+    """Free the A4000s: stop the orchestrator LLM, then WAIT until the cards are actually
+    free. `ollama stop` returns immediately, but the weights linger until keep-alive
+    expires (and an active session reloads them on every request) — submitting before
+    they are gone OOMs the text encoder."""
+    model = os.environ.get("SLOP_OLLAMA_HANDOFF_MODEL", "qwen3.8-mtp-draft3")
+    if model:
+        try:
+            subprocess.run(["ollama", "stop", model], capture_output=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise ProviderError(f"could not run `ollama stop {model}` (the A4000s must be free for H3): {e}") from e
+    t0 = time.time()
+    while _gpu_busy():
+        if time.time() - t0 > timeout_s:
+            raise ProviderError(f"the A4000s did not free up within {timeout_s:.0f}s "
+                                f"(is another session still using the Ollama model?)")
+        time.sleep(10)
 
 
 def _stage(pdir: Path, c: dict) -> tuple[str, str]:
