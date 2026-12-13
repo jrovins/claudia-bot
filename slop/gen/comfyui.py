@@ -80,6 +80,14 @@ def weight_cache_warm() -> bool:
 
 GPU_FREE_MIB = 2000            # a 16 GB card counts as free below this
 
+# NOTE (configurability): the render-GPU selection is hardcoded by size (>= 16 GB) in
+# _gpu_busy() and _foreign_gpu_apps() — it assumes the A4000s are the only large cards.
+# If this project is ever extended to serve many different GPU situations (mixed card
+# sizes, a single big GPU, NVLink setups, remote GPUs), make the target GPUs
+# configurable (e.g. an env var like SLOP_GPU_INDICES / SLOP_GPU_UUIDS, or a min-VRAM
+# threshold) instead of the fixed 16 GB filter. The Ollama router's CUDA_VISIBLE_DEVICES
+# is already machine-specific and index-agnostic in _check_ollama_router().
+
 
 def _loaded_models() -> list[str]:
     """Names of the models currently loaded in Ollama (from `ollama ps`)."""
@@ -175,11 +183,13 @@ def ensure_running(timeout_s: float = 300.0) -> None:
 
 
 def _check_ollama_router() -> None:
-    """The respawning router must be the systemd one (it carries CUDA_VISIBLE_DEVICES=1,2;
-    a manually-started router has no env and can park the model on the Quadro K1200, which
-    then never frees for the render). Check the router's parent (systemd = pid 1); if the
-    env is readable, also require CUDA_VISIBLE_DEVICES=1,2. The provider cannot restart the
-    service itself (no sudo) — it refuses with the exact fix."""
+    """The respawning router must be the systemd one (it carries CUDA_VISIBLE_DEVICES,
+    pinning the model to the A4000s; a manually-started router has no env and can park
+    part of the model on a non-A4000 card, which then never frees for the render). Check
+    the router's parent (systemd = pid 1); if the env is readable, also require
+    CUDA_VISIBLE_DEVICES to be set (any value — the exact indices are machine-specific).
+    The provider cannot restart the service itself (no sudo) — it refuses with the exact
+    fix."""
     try:
         out = subprocess.run(["pgrep", "-f", "ollama serve"], capture_output=True, text=True, timeout=15).stdout
     except (OSError, subprocess.TimeoutExpired):
@@ -193,7 +203,7 @@ def _check_ollama_router() -> None:
             ppid = fh.read().split(") ")[1].split()[1]
         if ppid != "1":
             raise ProviderError(f"the Ollama router (pid {pid}) is not under systemd (ppid {ppid}): a manually-started "
-                                "router has no CUDA_VISIBLE_DEVICES=1,2 and can load the model onto the Quadro K1200. "
+                                "router has no CUDA_VISIBLE_DEVICES and can load the model onto a non-A4000 card. "
                                 "Fix: sudo systemctl restart ollama, then re-run the render")
     except OSError:
         return
@@ -202,9 +212,9 @@ def _check_ollama_router() -> None:
             env = fh.read().decode("utf-8", "replace")
     except OSError:
         return                                    # env not readable without sudo: the ppid check is the proxy
-    if "CUDA_VISIBLE_DEVICES=1,2" not in env:
-        raise ProviderError(f"the Ollama router (pid {pid}) has no CUDA_VISIBLE_DEVICES=1,2 in its env: it can load the "
-                            "model onto the Quadro K1200. Fix: sudo systemctl restart ollama, then re-run the render")
+    if "CUDA_VISIBLE_DEVICES=" not in env:
+        raise ProviderError(f"the Ollama router (pid {pid}) has no CUDA_VISIBLE_DEVICES in its env: it can load the "
+                            "model onto a non-A4000 card. Fix: sudo systemctl restart ollama, then re-run the render")
 
 
 def handoff(timeout_s: float = 1200.0) -> None:
