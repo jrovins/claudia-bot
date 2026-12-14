@@ -178,7 +178,7 @@ def generate_jobs(pdir: Path, jobs_file: Path, *, model: str, only: list[str] | 
     failed: list[str] = []
     warnings: list[str] = []
     for r in todo:
-        prompt = images.job_prompt(pdir, r["job"])
+        prompt = r["prompt"]            # plan_jobs already resolved it (job prompt or prompt_file)
         w, h = _aspect_dims(r["aspect"])
         plate_refs = refs if r["model"] == "qwen" else None
         if refs and r["model"] == "flux":
