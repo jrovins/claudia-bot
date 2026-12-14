@@ -13,7 +13,7 @@
     },
     {
       "parameters": {
-        "content": "## Claudia H3 Video (local provider)\n\nThin wrapper around the slop CLI \u2014 the ComfyUI submit/poll/download + GPU hand-off all live in `slop/gen/comfyui.py` (single source of truth).\n\n**Flow:** Set clip id \u2192 Submit (`slop clip submit CLIP --provider local --yes`) \u2192 Poll (`slop clip poll CLIP --wait 900`, loops until delivered) \u2192 Sync (`slop clip sync CLIP`) \u2192 Respond.\n\n**Prereqs:**\n- A locked clip: `slop clip lock CLIP` first (status must be `locked`)\n- ComfyUI running on 127.0.0.1:8188\n- `slop` on the n8n host PATH (source `~/.claudia/env.sh` in the command, or install the shim)\n- The clip's plate + song window on disk (the provider stages them into `~/ComfyUI/input/`)\n\n**GPU hand-off:** done inside `slop clip submit` (`ollama stop qwen3.8-mtp-draft3`, env `SLOP_OLLAMA_HANDOFF_MODEL`); Ollama auto-reloads after."
+        "content": "## Claudia H3 Video (local provider)\n\nThin wrapper around the slop CLI \u2014 the ComfyUI submit/poll/download + GPU hand-off all live in `slop/gen/comfyui.py` (single source of truth).\n\n**Flow:** Set clip id \u2192 Submit (`slop clip submit CLIP --provider local --yes`) \u2192 Poll (`slop clip poll CLIP --wait 900`, loops until delivered) \u2192 Sync (`slop clip sync CLIP`) \u2192 Respond.\n\n**Before running:** in the \"Set clip id\" node, set:\n- `project` = your slop project name (must exist in `~/slop/projects/`)\n- `clip_id` = the clip id to render\n\n**Prereqs:**\n- A locked clip: `slop -p PROJECT clip lock CLIP` first (status must be `locked`)\n- ComfyUI does NOT need to be running \u2014 the provider starts it per render and tears it down after\n- `slop` reachable via `~/.claudia/env.sh` (the commands source it)\n- The clip's plate + song window on disk (the provider stages them into `~/ComfyUI/input/`)\n\n**GPU hand-off:** done inside `slop clip submit` (stops the loaded Ollama model, waits for the A4000s to free); Ollama auto-reloads after."
       },
       "name": "Notes",
       "type": "n8n-nodes-base.stickyNote",
@@ -35,6 +35,11 @@
               "type": "string"
             },
             {
+              "name": "project",
+              "value": "first-clip",
+              "type": "string"
+            },
+            {
               "name": "slop_env",
               "value": ". ~/.claudia/env.sh &&",
               "type": "string"
@@ -53,7 +58,7 @@
     },
     {
       "parameters": {
-        "executeCommand": "={{ $json.slop_env }} slop clip submit {{ $json.clip_id }} --provider local --yes",
+        "executeCommand": "={{ $json.slop_env }} slop -p {{ $json.project }} clip submit {{ $json.clip_id }} --provider local --yes",
         "options": {
           "timeout": 300000
         }
@@ -68,7 +73,7 @@
     },
     {
       "parameters": {
-        "executeCommand": "={{ $('Set clip id').first().json.slop_env }} slop clip poll {{ $('Set clip id').first().json.clip_id }} --wait 900",
+        "executeCommand": "={{ $('Set clip id').first().json.slop_env }} slop -p {{ $('Set clip id').first().json.project }} clip poll {{ $('Set clip id').first().json.clip_id }} --wait 900",
         "options": {
           "timeout": 1200000
         }
@@ -127,7 +132,7 @@
     },
     {
       "parameters": {
-        "executeCommand": "={{ $('Set clip id').first().json.slop_env }} slop clip sync {{ $('Set clip id').first().json.clip_id }}",
+        "executeCommand": "={{ $('Set clip id').first().json.slop_env }} slop -p {{ $('Set clip id').first().json.project }} clip sync {{ $('Set clip id').first().json.clip_id }}",
         "options": {
           "timeout": 300000
         }
