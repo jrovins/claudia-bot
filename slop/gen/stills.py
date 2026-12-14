@@ -17,6 +17,7 @@ Env:
 from __future__ import annotations
 
 import json
+import random
 import shutil
 import time
 from pathlib import Path
@@ -183,10 +184,11 @@ def generate_jobs(pdir: Path, jobs_file: Path, *, model: str, only: list[str] | 
         plate_refs = refs if r["model"] == "qwen" else None
         if refs and r["model"] == "flux":
             warnings.append(f"{r['plate']}: FLUX takes no refs — rendered text-canon")
-        for _ in range(int(n or r["n"])):
+        for i in range(int(n or r["n"])):
             try:
+                cseed = seed + i if seed is not None else None      # distinct seed per candidate
                 res = generate(pdir, model=r["model"], prompt=prompt, width=w, height=h,
-                               out_dir=pdir / "plates" / "cands" / r["plate"], seed=seed,
+                               out_dir=pdir / "plates" / "cands" / r["plate"], seed=cseed,
                                refs=plate_refs, yes=True)
                 done.append({"plate": r["plate"], "model": r["model"], "file": res["files"][0]})
             except SlopError as e:
@@ -232,7 +234,9 @@ def generate(pdir: Path, *, model: str, prompt: str, width: int = 1344, height: 
     if not yes:
         raise SlopError(f"local {model} stills cost $0 but a few minutes on the A4000s: show the "
                         "prompt to the user and re-run with --yes")
-    seed = int(seed or 42)
+    # a fixed seed makes every render identical (diffusion is deterministic given a seed),
+    # so the default is a fresh random seed per render, recorded in the sidecar
+    seed = int(seed) if seed is not None else random.randrange(2**31)
     w, h = _dims(width, height)
     ref_names = _stage_refs(refs) if refs else None
     wf = build_workflow(model, prompt, width=w, height=h, seed=seed,
