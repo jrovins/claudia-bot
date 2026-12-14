@@ -48,6 +48,18 @@ def _dims(width: int, height: int) -> tuple[int, int]:
     return r(width, 16), r(height, 16)
 
 
+ASPECT_DIMS = {"16:9": (1344, 768), "9:16": (768, 1344), "1:1": (1024, 1024),
+               "3:2": (1216, 832), "2:3": (832, 1216), "4:3": (1152, 864), "3:4": (864, 1152)}
+
+
+def _aspect_dims(aspect: str, res: str | None = None) -> tuple[int, int]:
+    """Aspect ratio -> local stills dims (same table as the CLI); --res 2K scales 2K."""
+    d = ASPECT_DIMS.get(aspect, (1344, 768))
+    if res == "2K":
+        d = (d[0] * 2, d[1] * 2)
+    return d
+
+
 def build_workflow(model: str, prompt: str, *, width: int = 1344, height: int = 768,
                    seed: int = 42, prefix: str = "claudia/plate") -> dict:
     """Map a plate request onto the FLUX or Qwen-Image 2.1 Turbo graph (official
@@ -95,6 +107,71 @@ def build_workflow(model: str, prompt: str, *, width: int = 1344, height: int = 
         "12": {"class_type": "VAEDecode", "inputs": {"samples": ["11", 0], "vae": ["3", 0]}},
         "9":  {"class_type": "SaveImage", "inputs": {"images": ["12", 0], "filename_prefix": prefix}},
     }
+
+
+def _plate_lead(pdir: Path) -> dict[str, bool]:
+    """plate -> does it show the lead (the board's plates[].lead; fallback: any used_by
+    shot with lead_on_screen). The key for the flux/qwen split (flux = face workhorse,
+    qwen = fast scene complement)."""
+    from ..board.common import load_shots
+    S = load_shots(pdir)
+    lead: dict[str, bool] = {}
+    for p in S.get("plates", []):
+        key = p.get("plate")
+        if not key or "~" in key:
+            continue
+        lead[key] = bool(p.get("lead"))
+    for sh in S.get("shots", []):
+        key = sh.get("plate")
+        if key and key in lead and not lead[key] and sh.get("lead_on_screen"):
+            lead[key] = True
+    return lead
+
+
+def generate_jobs(pdir: Path, jobs_file: Path, *, model: str, only: list[str] | None = None,
+                 missing: bool = False, n: int | None = None, seed: int | None = None,
+                 yes: bool = False) -> dict:
+    """Local plate batch (design: research/phase_d_local_plate_batch.md): run every job
+    of a plates/jobs.json file through the local stills provider — one --yes, one plate
+    per render, resumable, $0. `model` is flux | qwen (every plate) or auto (lead plates
+    -> flux, scene plates -> qwen). Renders are serial (one ComfyUI process); plates are
+    grouped by resolved model so the weights load once per model."""
+    if model not in ("flux", "qwen", "auto"):
+        raise SlopError(f"local batch model: flux, qwen or auto (auto: lead plates -> flux, scenes -> qwen)")
+    jobs = images.load_jobs(pdir, jobs_file)
+    rows = images.plan_jobs(pdir, jobs, only=only, missing=missing)
+    lead = _plate_lead(pdir) if model == "auto" else None
+    for r in rows:
+        r["model"] = (lead.get(r["plate"], False) and "flux" or "qwen") if model == "auto" else model
+    order = {"flux": 0, "qwen": 1}
+    todo = sorted((r for r in rows if not r["skip"]), key=lambda r: (order[r["model"]], r["job"]))
+    if not yes:
+        lines = [f"{len(todo)} local job(s), {sum(r['n'] for r in todo)} image(s), $0 — time on the A4000s"]
+        for r in todo:
+            lines.append(f"  {r['plate']:<24} {r['model']:<5} {r['n']} image(s) {r['aspect']}")
+        lines.append("next: re-run with --yes to render (launch from a terminal and go quiet while it runs; "
+                     "re-run with --missing to continue if it stops)")
+        return {"jobs_file": str(jobs_file), "jobs": [dict(r) for r in rows], "dry_run": True, "text": "\n".join(lines)}
+    done: list[dict] = []
+    failed: list[str] = []
+    for r in todo:
+        prompt = images.job_prompt(pdir, r["job"])
+        w, h = _aspect_dims(r["aspect"])
+        for _ in range(int(n or r["n"])):
+            try:
+                res = generate(pdir, model=r["model"], prompt=prompt, width=w, height=h,
+                               out_dir=pdir / "plates" / "cands" / r["plate"], seed=seed, yes=True)
+                done.append({"plate": r["plate"], "model": r["model"], "file": res["files"][0]})
+            except SlopError as e:
+                failed.append(f"{r['plate']}: {e}")
+    lines = [f"{len(todo)} local job(s): {len(done)} image(s) rendered, $0 — time on the A4000s"]
+    for d in done:
+        lines.append(f"  {d['plate']:<24} {d['model']:<5} {d['file']}")
+    for f in failed:
+        lines.append(f"  FAILED {f}")
+    lines.append("next: " + (f"re-run with --missing to continue ({len(failed)} failed) " if failed else "")
+                 + "then plates sheet, then plates pick PLATE K …")
+    return {"jobs_file": str(jobs_file), "jobs": [dict(r) for r in rows], "done": done, "failed": failed, "text": "\n".join(lines)}
 
 
 def generate(pdir: Path, *, model: str, prompt: str, width: int = 1344, height: int = 768,

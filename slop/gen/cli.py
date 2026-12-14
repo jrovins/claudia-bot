@@ -137,9 +137,20 @@ def cmd_image(a) -> dict:
     from . import images
     pdir = resolve_project(a.project)
     if a.jobs:
-        if a.prompt or a.prompt_file or a.plate or a.out or a.n != 1:
+        if a.prompt or a.prompt_file or a.plate or a.out or (a.n != 1 and not a.local):
             raise SlopError("--jobs runs every job of the jobs file (each job has its own plate, prompt and n): drop the "
                             "prompt / --plate / --out / --n, or run one plate without --jobs")
+        if a.local:
+            from . import stills
+            if not a.stills_model:
+                raise SlopError("--jobs --local needs --stills-model flux | qwen | auto (auto: lead plates -> flux, "
+                                "scene plates -> qwen)")
+            if a.quality:
+                raise SlopError("--quality is an API setting: drop it for --local")
+            r = stills.generate_jobs(pdir, Path(_in(pdir, a.jobs)), model=a.stills_model,
+                                     only=_csv(a.only) or None, missing=a.missing, n=a.n if a.n != 1 else None,
+                                     seed=a.seed, yes=a.yes)
+            return {**r, "text": r["text"]}
         r = images.run_jobs(pdir, Path(_in(pdir, a.jobs)), only=_csv(a.only) or None, missing=a.missing, yes=a.yes,
                             model=a.model, quality=a.quality, resolution=a.res, refs=[_in_ref(pdir, x) for x in a.ref],
                             seed=a.seed, workers=a.workers)
@@ -511,7 +522,8 @@ def register(sub) -> None:
     p.add_argument("--workers", type=int, default=4, help="--jobs: calls in parallel (default 4, max 8)")
     p.add_argument("--model", help="default: project models.image, else openai/gpt-image-2")
     p.add_argument("--local", action="store_true", help="local stills on the A4000s ($0): --stills-model flux|qwen")
-    p.add_argument("--stills-model", choices=["flux", "qwen"], help="local: FLUX.1 dev (flux) or Qwen-Image 2.1 Turbo (qwen)")
+    p.add_argument("--stills-model", choices=["flux", "qwen", "auto"],
+                   help="local: FLUX.1 dev (flux), Qwen-Image 2.1 Turbo (qwen), or auto (lead plates -> flux, scenes -> qwen)")
     p.add_argument("--aspect-ratio", default="16:9"); p.add_argument("--res", default=None, help="512|1K|2K|4K")
     p.add_argument("--quality", default=None); p.add_argument("--n", type=int, default=1)
     p.add_argument("--ref", action="append", default=[],
