@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import time
 from pathlib import Path
 
 from ..config import SlopError
@@ -61,13 +62,19 @@ def _aspect_dims(aspect: str, res: str | None = None) -> tuple[int, int]:
 
 
 def build_workflow(model: str, prompt: str, *, width: int = 1344, height: int = 768,
-                   seed: int = 42, prefix: str = "claudia/plate") -> dict:
+                   seed: int = 42, prefix: str = "claudia/plate",
+                   refs: list[str] | None = None) -> dict:
     """Map a plate request onto the FLUX or Qwen-Image 2.1 Turbo graph (official
-    Comfy-Org template topology, prompt enhancer off)."""
+    Comfy-Org template topology, prompt enhancer off). `refs` is a list of
+    ComfyUI input-dir filenames (Qwen only: wired into the encoder's `images`
+    autogrow input; FLUX refuses refs)."""
     if model not in MODELS:
         raise SlopError(f"unknown local stills model {model!r} (use flux or qwen)")
     if not prompt.strip():
         raise SlopError("empty plate prompt")
+    if refs and model == "flux":
+        raise SlopError("FLUX.1 dev takes no reference images in this setup (Qwen does): "
+                        "drop --ref, or use --stills-model qwen for an anchored plate")
     w, h = _dims(width, height)
     m = MODELS[model]
     if model == "flux":
@@ -87,7 +94,7 @@ def build_workflow(model: str, prompt: str, *, width: int = 1344, height: int = 
             "9":  {"class_type": "SaveImage", "inputs": {"images": ["8", 0], "filename_prefix": prefix}},
         }
     # qwen: Turbo checkpoint, 8 fixed-sigma steps (the template's ManualSigmas schedule)
-    return {
+    wf = {
         "1":  {"class_type": "UNETLoader", "inputs": {"unet_name": m["unet"], "weight_dtype": "default"}},
         "2":  {"class_type": "CLIPLoader", "inputs": {"clip_name": m["clip"], "type": "qwen_image", "device": "default"}},
         "3":  {"class_type": "VAELoader", "inputs": {"vae_name": m["vae"]}},
@@ -107,6 +114,16 @@ def build_workflow(model: str, prompt: str, *, width: int = 1344, height: int = 
         "12": {"class_type": "VAEDecode", "inputs": {"samples": ["11", 0], "vae": ["3", 0]}},
         "9":  {"class_type": "SaveImage", "inputs": {"images": ["12", 0], "filename_prefix": prefix}},
     }
+    # reference images: LoadImage nodes wired into the encoder's `images` autogrow input
+    if refs:
+        if len(refs) > 16:
+            raise SlopError(f"Qwen takes at most 16 reference images (got {len(refs)}): drop some --ref")
+        for i, fname in enumerate(refs):
+            nid = str(20 + i)
+            wf[nid] = {"class_type": "LoadImage", "inputs": {"image": fname}}
+            key = "image" if i == 0 else f"image_{i}"
+            wf["4"]["inputs"][key] = [nid, 0]
+    return wf
 
 
 def _plate_lead(pdir: Path) -> dict[str, bool]:
@@ -130,12 +147,14 @@ def _plate_lead(pdir: Path) -> dict[str, bool]:
 
 def generate_jobs(pdir: Path, jobs_file: Path, *, model: str, only: list[str] | None = None,
                  missing: bool = False, n: int | None = None, seed: int | None = None,
-                 yes: bool = False) -> dict:
+                 refs: list[Path] | None = None, yes: bool = False) -> dict:
     """Local plate batch (design: research/phase_d_local_plate_batch.md): run every job
     of a plates/jobs.json file through the local stills provider — one --yes, one plate
     per render, resumable, $0. `model` is flux | qwen (every plate) or auto (lead plates
-    -> flux, scene plates -> qwen). Renders are serial (one ComfyUI process); plates are
-    grouped by resolved model so the weights load once per model."""
+    -> flux, scene plates -> qwen). `refs` (Qwen plates only): reference images for an
+    identity anchor; FLUX plates skip them (text-canon) with a warning. Renders are
+    serial (one ComfyUI process); plates are grouped by resolved model so the weights
+    load once per model."""
     if model not in ("flux", "qwen", "auto"):
         raise SlopError(f"local batch model: flux, qwen or auto (auto: lead plates -> flux, scenes -> qwen)")
     jobs = images.load_jobs(pdir, jobs_file)
@@ -148,19 +167,27 @@ def generate_jobs(pdir: Path, jobs_file: Path, *, model: str, only: list[str] | 
     if not yes:
         lines = [f"{len(todo)} local job(s), {sum(r['n'] for r in todo)} image(s), $0 — time on the A4000s"]
         for r in todo:
-            lines.append(f"  {r['plate']:<24} {r['model']:<5} {r['n']} image(s) {r['aspect']}")
+            ref_note = ""
+            if refs:
+                ref_note = " +refs" if r["model"] == "qwen" else " (FLUX: no refs, text-canon)"
+            lines.append(f"  {r['plate']:<24} {r['model']:<5} {r['n']} image(s) {r['aspect']}{ref_note}")
         lines.append("next: re-run with --yes to render (launch from a terminal and go quiet while it runs; "
                      "re-run with --missing to continue if it stops)")
         return {"jobs_file": str(jobs_file), "jobs": [dict(r) for r in rows], "dry_run": True, "text": "\n".join(lines)}
     done: list[dict] = []
     failed: list[str] = []
+    warnings: list[str] = []
     for r in todo:
         prompt = images.job_prompt(pdir, r["job"])
         w, h = _aspect_dims(r["aspect"])
+        plate_refs = refs if r["model"] == "qwen" else None
+        if refs and r["model"] == "flux":
+            warnings.append(f"{r['plate']}: FLUX takes no refs — rendered text-canon")
         for _ in range(int(n or r["n"])):
             try:
                 res = generate(pdir, model=r["model"], prompt=prompt, width=w, height=h,
-                               out_dir=pdir / "plates" / "cands" / r["plate"], seed=seed, yes=True)
+                               out_dir=pdir / "plates" / "cands" / r["plate"], seed=seed,
+                               refs=plate_refs, yes=True)
                 done.append({"plate": r["plate"], "model": r["model"], "file": res["files"][0]})
             except SlopError as e:
                 failed.append(f"{r['plate']}: {e}")
@@ -169,18 +196,37 @@ def generate_jobs(pdir: Path, jobs_file: Path, *, model: str, only: list[str] | 
         lines.append(f"  {d['plate']:<24} {d['model']:<5} {d['file']}")
     for f in failed:
         lines.append(f"  FAILED {f}")
+    for wmsg in warnings:
+        lines.append(f"  note: {wmsg}")
     lines.append("next: " + (f"re-run with --missing to continue ({len(failed)} failed) " if failed else "")
                  + "then plates sheet, then plates pick PLATE K …")
-    return {"jobs_file": str(jobs_file), "jobs": [dict(r) for r in rows], "done": done, "failed": failed, "text": "\n".join(lines)}
+    return {"jobs_file": str(jobs_file), "jobs": [dict(r) for r in rows], "done": done, "failed": failed,
+            "warnings": warnings, "text": "\n".join(lines)}
+
+
+def _stage_refs(refs: list[Path]) -> list[str]:
+    """Copy reference images into ComfyUI's input dir; return their input filenames
+    (Qwen refs only — the encoder's LoadImage nodes read them from there)."""
+    in_dir = comfyui.input_dir()
+    in_dir.mkdir(parents=True, exist_ok=True)
+    names = []
+    for i, r in enumerate(refs):
+        r = Path(r)
+        if not r.is_file():
+            raise SlopError(f"reference image not found: {r}")
+        name = f"claudia/plate-ref-{int(time.time())}-{i}{r.suffix.lower()}"
+        shutil.copy2(r, in_dir / name)
+        names.append(name)
+    return names
 
 
 def generate(pdir: Path, *, model: str, prompt: str, width: int = 1344, height: int = 768,
              seed: int | None = None, out: Path | None = None, out_dir: Path | None = None,
-             prefix: str | None = None, yes: bool = False) -> dict:
+             prefix: str | None = None, refs: list[Path] | None = None, yes: bool = False) -> dict:
     """Local stills render: submit, poll, download the PNG, then tear down ComfyUI.
     $0 — time on the A4000s only. `out` (explicit file) or `out_dir` (a plate's
     candidates dir: plates/cands/<plate>/, the <k>.png + sidecar are claimed like the
-    OpenRouter path)."""
+    OpenRouter path). `refs` (Qwen only): reference images for an identity anchor."""
     if out is None and out_dir is None:
         raise SlopError("say where the image goes: --plate NAME (plates/cands/NAME/<k>.png) or --out FILE")
     if not yes:
@@ -188,8 +234,9 @@ def generate(pdir: Path, *, model: str, prompt: str, width: int = 1344, height: 
                         "prompt to the user and re-run with --yes")
     seed = int(seed or 42)
     w, h = _dims(width, height)
+    ref_names = _stage_refs(refs) if refs else None
     wf = build_workflow(model, prompt, width=w, height=h, seed=seed,
-                        prefix=prefix or f"claudia/plate-{model}")
+                        prefix=prefix or f"claudia/plate-{model}", refs=ref_names)
     comfyui.teardown()
     comfyui.handoff()
     comfyui.ensure_running()
@@ -207,6 +254,8 @@ def generate(pdir: Path, *, model: str, prompt: str, width: int = 1344, height: 
         raise SlopError("stills render did not complete in time")
     side_doc = {"model": model, "prompt": prompt, "width": w, "height": h, "seed": seed,
                 "cost_usd": 0.0, "est_usd": 0.0, "provider": "local"}
+    if refs:
+        side_doc["refs"] = [str(r) for r in refs]
     if out is not None:
         o = Path(out)
         o.parent.mkdir(parents=True, exist_ok=True)

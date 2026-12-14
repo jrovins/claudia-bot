@@ -149,7 +149,8 @@ def cmd_image(a) -> dict:
                 raise SlopError("--quality is an API setting: drop it for --local")
             r = stills.generate_jobs(pdir, Path(_in(pdir, a.jobs)), model=a.stills_model,
                                      only=_csv(a.only) or None, missing=a.missing, n=a.n if a.n != 1 else None,
-                                     seed=a.seed, yes=a.yes)
+                                     seed=a.seed, refs=[Path(_in_ref(pdir, x)) for x in a.ref] if a.ref else None,
+                                     yes=a.yes)
             return {**r, "text": r["text"]}
         r = images.run_jobs(pdir, Path(_in(pdir, a.jobs)), only=_csv(a.only) or None, missing=a.missing, yes=a.yes,
                             model=a.model, quality=a.quality, resolution=a.res, refs=[_in_ref(pdir, x) for x in a.ref],
@@ -162,14 +163,18 @@ def cmd_image(a) -> dict:
         from . import stills
         if a.n != 1:
             raise SlopError("local stills make one image per run (--n 1): re-run for more candidates")
-        if a.ref:
-            raise SlopError("local stills take no reference images yet (the OpenRouter path does)")
+        smodel = a.stills_model or "flux"
+        refs = [Path(_in_ref(pdir, x)) for x in a.ref] if a.ref else None
+        if refs and smodel == "flux":
+            raise SlopError("FLUX.1 dev takes no reference images in this setup (Qwen does): drop --ref, "
+                            "or use --stills-model qwen for an anchored plate")
         w, h = _aspect_dims(a.aspect_ratio, a.res)
-        r = stills.generate(pdir, model=a.stills_model or "flux", prompt=prompt, width=w, height=h,
+        r = stills.generate(pdir, model=smodel, prompt=prompt, width=w, height=h,
                             out=Path(_out(pdir, a.out)) if a.out else None,
                             out_dir=(pdir / "plates" / "cands" / a.plate) if a.plate else None,
-                            seed=a.seed, yes=a.yes)
-        return {**r, "text": f"local {r['model']} still ({r['width']}x{r['height']}, $0 — time on the A4000s): " + ", ".join(r["files"])}
+                            seed=a.seed, refs=refs, yes=a.yes)
+        ref_note = f" + {len(refs)} ref(s)" if refs else ""
+        return {**r, "text": f"local {r['model']} still ({r['width']}x{r['height']}, $0 — time on the A4000s{ref_note}): " + ", ".join(r["files"])}
     from . import models as M, images as IM
     model = a.model or M.resolve(load_project(pdir), "image", IM.DEFAULT_MODEL, "image")
     if not (a.plate or a.out):
