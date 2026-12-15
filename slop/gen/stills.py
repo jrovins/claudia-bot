@@ -151,18 +151,18 @@ def generate_jobs(pdir: Path, jobs_file: Path, *, model: str, only: list[str] | 
                  refs: list[Path] | None = None, yes: bool = False) -> dict:
     """Local plate batch (design: research/phase_d_local_plate_batch.md): run every job
     of a plates/jobs.json file through the local stills provider — one --yes, one plate
-    per render, resumable, $0. `model` is flux | qwen (every plate) or auto (lead plates
-    -> flux, scene plates -> qwen). `refs` (Qwen plates only): reference images for an
+    per render, resumable, $0. `model` is flux | qwen (every plate) or auto (qwen for
+    every plate — the default). `refs` (Qwen plates only): reference images for an
     identity anchor; FLUX plates skip them (text-canon) with a warning. Renders are
     serial (one ComfyUI process); plates are grouped by resolved model so the weights
     load once per model."""
     if model not in ("flux", "qwen", "auto"):
-        raise SlopError(f"local batch model: flux, qwen or auto (auto: lead plates -> flux, scenes -> qwen)")
+        raise SlopError(f"local batch model: flux, qwen or auto (auto: qwen for every plate — the default; "
+                        "flux is the explicit fallback)")
     jobs = images.load_jobs(pdir, jobs_file)
     rows = images.plan_jobs(pdir, jobs, only=only, missing=missing)
-    lead = _plate_lead(pdir) if model == "auto" else None
     for r in rows:
-        r["model"] = (lead.get(r["plate"], False) and "flux" or "qwen") if model == "auto" else model
+        r["model"] = model if model != "auto" else "qwen"      # auto: qwen for every plate (the default)
     order = {"flux": 0, "qwen": 1}
     todo = sorted((r for r in rows if not r["skip"]), key=lambda r: (order[r["model"]], r["job"]))
     if not yes:

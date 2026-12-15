@@ -142,12 +142,9 @@ def cmd_image(a) -> dict:
                             "prompt / --plate / --out / --n, or run one plate without --jobs")
         if a.local:
             from . import stills
-            if not a.stills_model:
-                raise SlopError("--jobs --local needs --stills-model flux | qwen | auto (auto: lead plates -> flux, "
-                                "scene plates -> qwen)")
             if a.quality:
                 raise SlopError("--quality is an API setting: drop it for --local")
-            r = stills.generate_jobs(pdir, Path(_in(pdir, a.jobs)), model=a.stills_model,
+            r = stills.generate_jobs(pdir, Path(_in(pdir, a.jobs)), model=a.stills_model or "auto",
                                      only=_csv(a.only) or None, missing=a.missing, n=a.n if a.n != 1 else None,
                                      seed=a.seed, refs=[Path(_in_ref(pdir, x)) for x in a.ref] if a.ref else None,
                                      yes=a.yes)
@@ -163,7 +160,7 @@ def cmd_image(a) -> dict:
         from . import stills
         if a.n != 1:
             raise SlopError("local stills make one image per run (--n 1): re-run for more candidates")
-        smodel = a.stills_model or "flux"
+        smodel = a.stills_model or "qwen"
         refs = [Path(_in_ref(pdir, x)) for x in a.ref] if a.ref else None
         if refs and smodel == "flux":
             raise SlopError("FLUX.1 dev takes no reference images in this setup (Qwen does): drop --ref, "
