@@ -185,14 +185,26 @@ def generate_jobs(pdir: Path, jobs_file: Path, *, model: str, only: list[str] | 
         if refs and r["model"] == "flux":
             warnings.append(f"{r['plate']}: FLUX takes no refs — rendered text-canon")
         for i in range(int(n or r["n"])):
-            try:
-                cseed = seed + i if seed is not None else None      # distinct seed per candidate
-                res = generate(pdir, model=r["model"], prompt=prompt, width=w, height=h,
-                               out_dir=pdir / "plates" / "cands" / r["plate"], seed=cseed,
-                               refs=plate_refs, yes=True)
+            cseed = seed + i if seed is not None else None      # distinct seed per candidate
+            res = None
+            for attempt in (1, 2):
+                try:
+                    res = generate(pdir, model=r["model"], prompt=prompt, width=w, height=h,
+                                   out_dir=pdir / "plates" / "cands" / r["plate"], seed=cseed,
+                                   refs=plate_refs, yes=True)
+                    break
+                except SlopError as e:
+                    if attempt == 1 and "out of memory" in str(e):
+                        # an orchestrator-model request mid-render reloads Qwen4 onto the A4000s
+                        # and OOMs the render: hand it off again and retry this candidate once
+                        warnings.append(f"{r['plate']}: OOM mid-render (likely the orchestrator model "
+                                        "reloaded) — hand-off + one retry")
+                        comfyui.handoff()
+                        continue
+                    failed.append(f"{r['plate']}: {e}")
+                    break
+            if res:
                 done.append({"plate": r["plate"], "model": r["model"], "file": res["files"][0]})
-            except SlopError as e:
-                failed.append(f"{r['plate']}: {e}")
     lines = [f"{len(todo)} local job(s): {len(done)} image(s) rendered, $0 — time on the A4000s"]
     for d in done:
         lines.append(f"  {d['plate']:<24} {d['model']:<5} {d['file']}")
