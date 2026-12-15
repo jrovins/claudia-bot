@@ -194,11 +194,15 @@ def generate_jobs(pdir: Path, jobs_file: Path, *, model: str, only: list[str] | 
                                    refs=plate_refs, yes=True)
                     break
                 except SlopError as e:
-                    if attempt == 1 and "out of memory" in str(e):
-                        # an orchestrator-model request mid-render reloads Qwen4 onto the A4000s
-                        # and OOMs the render: hand it off again and retry this candidate once
+                    # an orchestrator-model request mid-render reloads Qwen4 onto the A4000s and
+                    # OOMs the render. Two CUDA OOM strings: "out of memory" and "VRAM grow failed".
+                    # A CUDA OOM mid-execution corrupts the CUDA context, so the retry must run on a
+                    # FRESH ComfyUI process: teardown (kill the corrupted one) then handoff (make sure
+                    # the orchestrator model is off the cards), then retry this candidate once.
+                    if attempt == 1 and ("out of memory" in str(e) or "VRAM grow failed" in str(e)):
                         warnings.append(f"{r['plate']}: OOM mid-render (likely the orchestrator model "
-                                        "reloaded) — hand-off + one retry")
+                                        "reloaded) — teardown + hand-off + one retry")
+                        comfyui.teardown()
                         comfyui.handoff()
                         continue
                     failed.append(f"{r['plate']}: {e}")
