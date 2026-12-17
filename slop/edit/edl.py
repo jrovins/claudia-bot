@@ -209,6 +209,11 @@ class Edit:
                 holes.append([round(T, 3), round(min(span[0], b), 3)])
             segs.append({"t0": round(T, 3), "clip": name, "in": round(max(0.0, T - t0s + lag), 3)})
             if not sing:
+                # motion: play the full take, but never past its footage (a motion clip shorter than the shot
+                # used to run to the shot end, holding the last frame — the "frozen composite" drift artifact)
+                run_out = t0s + clip_dur(s) - .1
+                if run_out < b - .05:
+                    holes.append([round(run_out, 3), round(b, 3)])
                 return segs, holes
             if last and end < b - .05:
                 holes.append([round(max(T, end), 3), round(b, 3)])

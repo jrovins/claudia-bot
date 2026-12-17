@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -58,7 +59,11 @@ def _http(method: str, path: str, data: dict | None = None, timeout: int = 60) -
 
 
 class ProviderError(Exception):
-    pass
+    """A provider failure. `status` is "failed" for a definite failure, "unknown_outcome"
+    when a request may have been billed (never re-sent blindly)."""
+    def __init__(self, msg: str, status: str = "failed"):
+        super().__init__(msg)
+        self.status = status
 
 
 def reachable() -> bool:
@@ -156,9 +161,13 @@ def ensure_running(timeout_s: float = 300.0) -> None:
     if reachable():
         return
     log = open("/tmp/comfyui.log", "a")
+    # start_new_session: ComfyUI must outlive the caller. `clip submit` is one-shot
+    # (submit, then exit) but the render runs ~13 min — as a child in the caller's
+    # process group it gets reaped when the caller exits and the render dies. Its own
+    # session keeps it alive; teardown() finds it by pattern (pkill -f), not by group.
     subprocess.Popen([os.path.join(COMFYUI_DIR, "venv/bin/python"), "main.py",
                       "--listen", "127.0.0.1", "--port", "8188"],
-                     cwd=COMFYUI_DIR, stdout=log, stderr=log)
+                     cwd=COMFYUI_DIR, stdout=log, stderr=log, start_new_session=True)
     t0 = time.time()
     while not reachable():
         if time.time() - t0 > timeout_s:
@@ -232,6 +241,7 @@ def _stage(pdir: Path, c: dict) -> tuple[str, str]:
     if not (start and Path(start).is_file()):
         raise ProviderError(f"{c['id']} has no start plate on disk ({c.get('start')})")
     window = (c.get("window") or {}).get("wav") or (c.get("window") or {}).get("file")
+    window = store.absp(pdir, window)
     if not (window and Path(window).is_file()):
         raise ProviderError(f"{c['id']} has no song window file ({window})")
     img = in_dir / f"claudia_{c['id']}_start{Path(start).suffix}"
@@ -241,11 +251,35 @@ def _stage(pdir: Path, c: dict) -> tuple[str, str]:
     return img.name, aud.name
 
 
+
+def h3_prompt_tags(prompt: str) -> str:
+    """OpenRouter-style reference tags -> H3's native <Picture i> / <Audio j> syntax.
+    Local H3 only: the H3 tokenizer emits <Picture i> / <Audio j> labels for its
+    references (comfy_extras/nodes_minimax_h3.py); @ImageN / @AudioN are meaningless
+    tokens to it. @ImageN and @VideoN are mapped to the picture ordinals in order of
+    first appearance; @AudioN maps to <Audio N> (standalone audio references are
+    numbered 1-based in request order, which is what we submit)."""
+    pic = {}
+    def _img(m):
+        n = int(m.group(1))
+        if n not in pic:
+            pic[n] = len(pic) + 1
+        return f"<Picture {pic[n]}>"
+    prompt = re.sub(r"@Image(\d+)", _img, prompt)
+    def _vid(m):
+        n = int(m.group(1))
+        if n not in pic:
+            pic[n] = len(pic) + 1
+        return f"<Picture {pic[n]}>"
+    prompt = re.sub(r"@Video(\d+)", _vid, prompt)
+    return re.sub(r"@Audio(\d+)", r"<Audio \1>", prompt)
+
+
 def build_workflow(c: dict, *, ref_image: str, ref_audio: str) -> dict:
     """Map a locked clip onto the H3 Ref2VA graph (the smoke-test topology)."""
     dur = int(c["body"].get("duration") or 5)
     length = max(H3_MIN_FRAMES, min(H3_MAX_FRAMES, dur * FPS))
-    prompt = (c["body"].get("prompt") or "").strip()
+    prompt = h3_prompt_tags((c["body"].get("prompt") or "").strip())
     if "<Picture 1>" not in prompt:
         prompt = prompt + " The woman matches <Picture 1> and sings to <Audio 1>."
     return {
@@ -264,9 +298,18 @@ def build_workflow(c: dict, *, ref_image: str, ref_audio: str) -> dict:
             "clip": ["2", 0], "prompt": prompt, "width": 1344, "height": 768, "length": length,
             "ref_image_size": "match", "vae": ["3", 0], "audio_vae": ["4", 0],
             "ref_images": [["5", 0]], "ref_audios": [["6", 0]]}},
+        # Double-anchor the start plate: Ref2VA already conditions on it; AddGuide pins it
+        # as the literal frame 0 AND the clip midpoint, holding identity across the take
+        # (test_h3_identity.py: face-NCC 0.63-0.98 vs 0.22-0.30 baseline, 2026-12-16).
+        "17": {"class_type": "MiniMaxH3AddGuide", "inputs": {
+            "positive": ["8", 0], "latent": ["8", 1], "frame_idx": 0,
+            "vae": ["3", 0], "audio_vae": None, "image": ["5", 0], "audio": None}},
+        "18": {"class_type": "MiniMaxH3AddGuide", "inputs": {
+            "positive": ["17", 0], "latent": ["8", 1], "frame_idx": length // 2,
+            "vae": ["3", 0], "audio_vae": None, "image": ["5", 0], "audio": None}},
         "11": {"class_type": "KSampler", "inputs": {
             "model": ["7", 0], "seed": int(c.get("seed") or 42), "steps": 8, "cfg": 1.0,
-            "sampler_name": "euler", "scheduler": "beta", "positive": ["8", 0],
+            "sampler_name": "euler", "scheduler": "beta", "positive": ["18", 0],
             "negative": ["16", 0], "latent_image": ["8", 1], "denoise": 1.0}},
         "12": {"class_type": "VAEDecode", "inputs": {"samples": ["11", 0], "vae": ["3", 0]}},
         "13": {"class_type": "VAEDecodeAudio", "inputs": {"samples": ["11", 0], "vae": ["4", 0]}},
