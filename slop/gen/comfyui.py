@@ -21,6 +21,9 @@ import time
 import urllib.request
 from pathlib import Path
 
+import numpy as np
+import soundfile
+
 from ..config import SlopError
 from ..gpu import config as gpc
 from . import store
@@ -247,7 +250,16 @@ def _stage(pdir: Path, c: dict) -> tuple[str, str]:
     img = in_dir / f"claudia_{c['id']}_start{Path(start).suffix}"
     aud = in_dir / f"claudia_{c['id']}_window.wav"
     shutil.copyfile(start, img)
-    shutil.copyfile(window, aud)
+    if c.get("silent_audio"):
+        # Motion clip: the master plays the real song, so the clip's own soundtrack is
+        # discarded. Feeding H3 the song makes it perform (mouth movement); silence gives
+        # it nothing to perform to.
+        dur = float((c.get("window") or {}).get("t1", 0)) - float((c.get("window") or {}).get("t0", 0))
+        sr = 44100
+        data = np.zeros(int(dur * sr), dtype=np.float32)
+        soundfile.write(str(aud), data, sr)
+    else:
+        shutil.copyfile(window, aud)
     return img.name, aud.name
 
 
