@@ -282,7 +282,7 @@ def build_workflow(c: dict, *, ref_image: str, ref_audio: str) -> dict:
     prompt = h3_prompt_tags((c["body"].get("prompt") or "").strip())
     if "<Picture 1>" not in prompt:
         prompt = prompt + " The woman matches <Picture 1> and sings to <Audio 1>."
-    return {
+    wf = {
         "1":  {"class_type": "UNETLoader", "inputs": {"unet_name": UNET, "weight_dtype": "default"}},
         "2":  {"class_type": "CLIPLoader", "inputs": {"clip_name": CLIP_NAME, "type": "minimax"}},
         "3":  {"class_type": "VAELoader", "inputs": {"vae_name": VIDEO_VAE}},
@@ -298,27 +298,44 @@ def build_workflow(c: dict, *, ref_image: str, ref_audio: str) -> dict:
             "clip": ["2", 0], "prompt": prompt, "width": 1344, "height": 768, "length": length,
             "ref_image_size": "match", "vae": ["3", 0], "audio_vae": ["4", 0],
             "ref_images": [["5", 0]], "ref_audios": [["6", 0]]}},
-        # Double-anchor the start plate: Ref2VA already conditions on it; AddGuide pins it
-        # as the literal frame 0 AND the clip midpoint, holding identity across the take
-        # (test_h3_identity.py: face-NCC 0.63-0.98 vs 0.22-0.30 baseline, 2026-12-16).
-        "17": {"class_type": "MiniMaxH3AddGuide", "inputs": {
-            "positive": ["8", 0], "latent": ["8", 1], "frame_idx": 0,
-            "vae": ["3", 0], "audio_vae": None, "image": ["5", 0], "audio": None}},
-        "18": {"class_type": "MiniMaxH3AddGuide", "inputs": {
-            "positive": ["17", 0], "latent": ["8", 1], "frame_idx": length // 2,
-            "vae": ["3", 0], "audio_vae": None, "image": ["5", 0], "audio": None}},
-        "11": {"class_type": "KSampler", "inputs": {
-            "model": ["7", 0], "seed": int(c.get("seed") or 42), "steps": 8, "cfg": 1.0,
-            "sampler_name": "euler", "scheduler": "beta", "positive": ["18", 0],
-            "negative": ["16", 0], "latent_image": ["8", 1], "denoise": 1.0}},
-        "12": {"class_type": "VAEDecode", "inputs": {"samples": ["11", 0], "vae": ["3", 0]}},
-        "13": {"class_type": "VAEDecodeAudio", "inputs": {"samples": ["11", 0], "vae": ["4", 0]}},
-        "14": {"class_type": "CreateVideo", "inputs": {"images": ["12", 0], "fps": float(FPS), "audio": ["13", 0]}},
-        "15": {"class_type": "SaveVideo", "inputs": {"video": ["14", 0], "filename_prefix": f"claudia/{c['id']}",
-                                                    "format": "mp4"}},
         "16": {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["2", 0]}},
     }
-
+    # Anchor guides (chained into the KSampler positive). Two strategies:
+    #   motion clips: pin the start plate (identity) at frame 0 AND the midpoint —
+    #     test_h3_identity.py: face-NCC 0.63-0.98 vs 0.22-0.30 baseline (2026-12-16).
+    #   sung clips: pin the plate at frame 0 ONLY (a closed-mouth plate at the midpoint
+    #     would force her mouth shut mid-line), and anchor the REAL SONG audio at frame 0
+    #     and the midpoint so H3's soundtrack IS the song and its mouth (locked to that
+    #     audio) matches the master. H3 otherwise sings its own performance (NCC ~0.03 vs song).
+    if c.get("kind") == "sung":
+        wf["17"] = {"class_type": "MiniMaxH3AddGuide", "inputs": {
+            "positive": ["8", 0], "latent": ["8", 1], "frame_idx": 0,
+            "vae": ["3", 0], "audio_vae": None, "image": ["5", 0], "audio": None}}
+        wf["18"] = {"class_type": "MiniMaxH3AddGuide", "inputs": {
+            "positive": ["17", 0], "latent": ["8", 1], "frame_idx": 0,
+            "vae": None, "audio_vae": ["4", 0], "image": None, "audio": ["6", 0]}}
+        wf["19"] = {"class_type": "MiniMaxH3AddGuide", "inputs": {
+            "positive": ["18", 0], "latent": ["8", 1], "frame_idx": length // 2,
+            "vae": None, "audio_vae": ["4", 0], "image": None, "audio": ["6", 0]}}
+        pos = ["19", 0]
+    else:
+        wf["17"] = {"class_type": "MiniMaxH3AddGuide", "inputs": {
+            "positive": ["8", 0], "latent": ["8", 1], "frame_idx": 0,
+            "vae": ["3", 0], "audio_vae": None, "image": ["5", 0], "audio": None}}
+        wf["18"] = {"class_type": "MiniMaxH3AddGuide", "inputs": {
+            "positive": ["17", 0], "latent": ["8", 1], "frame_idx": length // 2,
+            "vae": ["3", 0], "audio_vae": None, "image": ["5", 0], "audio": None}}
+        pos = ["18", 0]
+    wf["11"] = {"class_type": "KSampler", "inputs": {
+        "model": ["7", 0], "seed": int(c.get("seed") or 42), "steps": 8, "cfg": 1.0,
+        "sampler_name": "euler", "scheduler": "beta", "positive": pos,
+        "negative": ["16", 0], "latent_image": ["8", 1], "denoise": 1.0}}
+    wf["12"] = {"class_type": "VAEDecode", "inputs": {"samples": ["11", 0], "vae": ["3", 0]}}
+    wf["13"] = {"class_type": "VAEDecodeAudio", "inputs": {"samples": ["11", 0], "vae": ["4", 0]}}
+    wf["14"] = {"class_type": "CreateVideo", "inputs": {"images": ["12", 0], "fps": float(FPS), "audio": ["13", 0]}}
+    wf["15"] = {"class_type": "SaveVideo", "inputs": {"video": ["14", 0], "filename_prefix": f"claudia/{c['id']}",
+                                                      "format": "mp4"}}
+    return wf
 
 def submit(pdir: Path, c: dict) -> tuple[str, dict]:
     """Stage the inputs, build the workflow, submit to ComfyUI; return (prompt_id, workflow)."""
