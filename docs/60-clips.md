@@ -585,7 +585,7 @@ the reference audio; H3 sings to it and generates its own soundtrack. The prompt
 | | Hosted (`video.py build_body`) | Local (`comfyui.py build_workflow`) |
 |---|---|---|
 | **Prompt placeholders** | `{lead}`/`{far}`/`{her}`/`{possessive}` are **not expanded** — the prompt is sent verbatim (only plates expand them, `plates.py expand`) | **Expanded** from `project.json` lead (`_expand_lead`): `{lead}`/`{her}`→canon, `{far}`→far (falls back to canon if empty), `{possessive}`→poss, `{pronoun}`→pronoun |
-| **`{lead's}`** | not handled | not handled (same) |
+| **`{lead's}`** | not handled | → possessive |
 | **`silent_audio`** | n/a (hosted uses `generate_audio: false`) | top-level clip field: the window audio is written as silence, and the clip carries **no audio reference** (no `ref_audios`, no `audio_vae`, no "sings to" clause) — H3 has nothing to perform to, so motion is driven purely by the prompt text |
 | **`single_anchor`** | n/a | top-level clip field: pins the start plate at frame 0 only (drops the default midpoint `AddGuide` pin). For pure-motion no-face clips the double anchor drags the scene back to the start composition; face clips keep the double anchor for identity |
 | **Reference tags** | model-specific (`@Image1`, `<IMAGE_0>`, …) | H3-native (`<Picture i>`/`<Audio N>`) via `h3_prompt_tags` |

@@ -296,6 +296,7 @@ def _expand_lead(pdir, prompt: str) -> str:
     far = lw["far"] or lw["canon"]
     for ph, val in (("{lead}", lw["canon"]), ("{her}", lw["canon"]),
                     ("{far}", far), ("{possessive}", lw["possessive"]),
+                    ("{lead's}", lw["possessive"]),
                     ("{pronoun}", lw["pronoun"])):
         if ph in prompt and val:
             prompt = prompt.replace(ph, val)
