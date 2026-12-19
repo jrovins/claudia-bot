@@ -576,7 +576,7 @@ on the two A4000s. `slop clip batch CLIP... --yes` renders a set of local clips 
 polls each clip, tears down ComfyUI, restarts Ollama).
 
 **How a local clip is built** (`comfyui.py build_workflow`): the start plate is the reference image; the song window is
-the reference audio; H3 sings to it and generates its own soundtrack. The prompt is tagged (`@ImageN`/`@AudioN` →
+the reference audio (silent clips carry none). The prompt is tagged (`@ImageN`/`@AudioN` →
 `<Picture i>`/`<Audio N>`) and, if it does not already name the reference, gets a closing clause:
 `" The woman matches <Picture 1>."` (silent) or `" The woman matches <Picture 1> and sings to <Audio 1>."` (sung).
 
