@@ -335,13 +335,20 @@ def build_workflow(c: dict, *, ref_image: str, ref_audio: str) -> dict:
             "vae": None, "audio_vae": ["4", 0], "image": None, "audio": ["6", 0]}}
         pos = ["19", 0]
     else:
+        # Motion clip: pin the start plate (identity) at frame 0. A second pin at the
+        # midpoint keeps identity strong but drags the scene back to the start
+        # composition — for pure-motion no-face clips (single_anchor=true) that fights
+        # the motion, so we pin frame 0 only and let the camera travel.
         wf["17"] = {"class_type": "MiniMaxH3AddGuide", "inputs": {
             "positive": ["8", 0], "latent": ["8", 1], "frame_idx": 0,
             "vae": ["3", 0], "audio_vae": None, "image": ["5", 0], "audio": None}}
-        wf["18"] = {"class_type": "MiniMaxH3AddGuide", "inputs": {
-            "positive": ["17", 0], "latent": ["8", 1], "frame_idx": length // 2,
-            "vae": ["3", 0], "audio_vae": None, "image": ["5", 0], "audio": None}}
-        pos = ["18", 0]
+        if c.get("single_anchor"):
+            pos = ["17", 0]
+        else:
+            wf["18"] = {"class_type": "MiniMaxH3AddGuide", "inputs": {
+                "positive": ["17", 0], "latent": ["8", 1], "frame_idx": length // 2,
+                "vae": ["3", 0], "audio_vae": None, "image": ["5", 0], "audio": None}}
+            pos = ["18", 0]
     wf["11"] = {"class_type": "KSampler", "inputs": {
         "model": ["7", 0], "seed": int(c.get("seed") or 42), "steps": 8, "cfg": 1.0,
         "sampler_name": "euler", "scheduler": "beta", "positive": pos,
