@@ -291,9 +291,16 @@ def build_workflow(c: dict, *, ref_image: str, ref_audio: str) -> dict:
     """Map a locked clip onto the H3 Ref2VA graph (the smoke-test topology)."""
     dur = int(c["body"].get("duration") or 5)
     length = max(H3_MIN_FRAMES, min(H3_MAX_FRAMES, dur * FPS))
+    silent = bool(c.get("silent_audio"))
     prompt = h3_prompt_tags((c["body"].get("prompt") or "").strip())
     if "<Picture 1>" not in prompt:
-        prompt = prompt + " The woman matches <Picture 1> and sings to <Audio 1>."
+        prompt = prompt + (" The woman matches <Picture 1>." if silent
+                           else " The woman matches <Picture 1> and sings to <Audio 1>.")
+    _n8 = {"clip": ["2", 0], "prompt": prompt, "width": 1344, "height": 768, "length": length,
+           "ref_image_size": "match", "vae": ["3", 0], "ref_images": [["5", 0]]}
+    if not silent:
+        _n8["audio_vae"] = ["4", 0]
+        _n8["ref_audios"] = [["6", 0]]
     wf = {
         "1":  {"class_type": "UNETLoader", "inputs": {"unet_name": UNET, "weight_dtype": "default"}},
         "2":  {"class_type": "CLIPLoader", "inputs": {"clip_name": CLIP_NAME, "type": "minimax"}},
@@ -306,10 +313,7 @@ def build_workflow(c: dict, *, ref_image: str, ref_audio: str) -> dict:
             "exchange_chunks": 0, "sparse_attention": False, "dynamic_vram": "keep",
             "vram_block_cache": False, "vram_reserve_gb": 2.0, "sparse_vsa": False,
             "weight_cache": True, "cache_ram_reserve_gb": 0.0}},
-        "8":  {"class_type": "MiniMaxH3ReferenceToVideo", "inputs": {
-            "clip": ["2", 0], "prompt": prompt, "width": 1344, "height": 768, "length": length,
-            "ref_image_size": "match", "vae": ["3", 0], "audio_vae": ["4", 0],
-            "ref_images": [["5", 0]], "ref_audios": [["6", 0]]}},
+        "8":  {"class_type": "MiniMaxH3ReferenceToVideo", "inputs": _n8},
         "16": {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["2", 0]}},
     }
     # Anchor guides (chained into the KSampler positive). Two strategies:
