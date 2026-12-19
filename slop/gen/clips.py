@@ -1664,6 +1664,54 @@ def poll(pdir: Path, cids: list[str] | None = None, *, wait_s: float = 0.0, job_
     return {"results": results, "text": "\n".join(lines)}
 
 
+def batch(pdir: Path, cids: list[str], *, wait_s: float = 900.0, yes: bool = False) -> dict:
+    """Render a batch of local H3 clips in one call: for each clip, submit (teardown + handoff + fresh ComfyUI + enqueue)
+    then poll to completion. After the last clip, tear down ComfyUI and restart Ollama so the A4000s are free for the
+    orchestrator. One GPU hand-off per clip (inside submit), one ComfyUI teardown per clip (inside poll)."""
+    import subprocess, time
+    from . import comfyui as _comfyui
+    results, lines = [], []
+    # Stop the Ollama service up front so the A4000s free before the first render;
+    # handoff() inside each submit waits for the cards to actually free. We restart
+    # Ollama at the end.
+    subprocess.run(["systemctl", "stop", "ollama"], capture_output=True)
+    lines.append("Ollama stopped; waiting for the A4000s to free")
+    for i, cid in enumerate(cids):
+        c = store.load(pdir, cid)
+        if c.get("provider") != "local":
+            lines.append(f"{cid}: skipped (provider {c.get('provider')}, not local)")
+            continue
+        # Submit
+        r = submit(pdir, cid, provider="local", yes=yes)
+        if r.get("status") == "error":
+            lines.append(f"{cid}: submit failed: {r.get('error', 'unknown')}")
+            results.append({"clip": cid, "status": "submit_failed"})
+            continue
+        lines.append(f"{cid}: submitted take {r.get('take', '?')}")
+        # Poll to completion
+        pr = poll(pdir, [cid], wait_s=wait_s)
+        # Check result
+        c2 = store.load(pdir, cid)
+        takes = c2.get("takes") or []
+        delivered = [t for t in takes if t.get("status") == "delivered"]
+        if delivered:
+            lines.append(f"{cid}: take {delivered[-1]['n']} delivered")
+            results.append({"clip": cid, "status": "delivered", "take": delivered[-1]["n"]})
+        else:
+            failed = [t for t in takes if t.get("status") == "failed"]
+            if failed:
+                lines.append(f"{cid}: take {failed[-1]['n']} failed")
+                results.append({"clip": cid, "status": "failed"})
+            else:
+                lines.append(f"{cid}: still rendering after {wait_s:.0f}s")
+                results.append({"clip": cid, "status": "still_rendering"})
+    # Teardown ComfyUI and restart Ollama
+    _comfyui.teardown()
+    subprocess.run(["systemctl", "start", "ollama"], capture_output=True)
+    lines.append("batch done: ComfyUI torn down, Ollama restarted")
+    return {"clips": results, "text": "\n".join(lines)}
+
+
 def _pending_or(c: dict) -> dict | None:
     for tk in reversed(c.get("takes") or []):
         if tk.get("provider") == "openrouter" and tk.get("status") == "submitted" and tk.get("id"):

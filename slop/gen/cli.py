@@ -373,6 +373,12 @@ def cmd_clip_poll(a) -> dict:
 
 
 @_hinted
+def cmd_clip_batch(a) -> dict:
+    from . import clips
+    return clips.batch(_pd(a), a.clip, wait_s=a.wait, yes=a.yes)
+
+
+@_hinted
 def cmd_clip_ingest(a) -> dict:
     from . import clips
     pdir = _pd(a)
@@ -632,6 +638,12 @@ def register(sub) -> None:
     p.add_argument("clip", nargs="*"); p.add_argument("--wait", type=float, default=0.0, help="seconds to keep polling")
     p.add_argument("--job-id", help="attach this job (from openrouter.ai/activity) to CLIP's take whose outcome is unknown")
     p.set_defaults(func=cmd_clip_poll)
+
+    p = cs.add_parser("batch", help="render a batch of local H3 clips: submit+poll each, then teardown ComfyUI + restart Ollama")
+    p.add_argument("clip", nargs="+", help="clip ids to render (in order)")
+    p.add_argument("--wait", type=float, default=900.0, help="seconds to wait per clip (default 900)")
+    p.add_argument("--yes", action="store_true", help="confirm the batch (spends GPU time, no money)")
+    p.set_defaults(func=cmd_clip_batch)
 
     p = cs.add_parser("ingest", help="add a take from a file or a result URL (Higgsfield), or mark a request pending/failed")
     p.add_argument("clip"); p.add_argument("--file"); p.add_argument("--url"); p.add_argument("--job-id")
