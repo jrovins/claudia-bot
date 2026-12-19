@@ -24,9 +24,9 @@ from pathlib import Path
 import numpy as np
 import soundfile
 
-from ..config import SlopError
+from ..config import SlopError, load_project
 from ..gpu import config as gpc
-from . import store
+from . import store, templates as tpl
 
 FPS = 24
 H3_MIN_FRAMES = 124            # trained minimum; shorter clips pad to this and the cut happens at the edit
@@ -287,12 +287,27 @@ def h3_prompt_tags(prompt: str) -> str:
     return re.sub(r"@Audio(\d+)", r"<Audio \1>", prompt)
 
 
-def build_workflow(c: dict, *, ref_image: str, ref_audio: str) -> dict:
+def _expand_lead(pdir, prompt: str) -> str:
+    """Expand {lead}/{far}/{her}/{possessive}/{pronoun} placeholders from project.json lead."""
+    try:
+        lw = tpl.lead_words(load_project(pdir))
+    except Exception:
+        return prompt
+    for ph, val in (("{lead}", lw["canon"]), ("{her}", lw["canon"]),
+                    ("{far}", lw["far"]), ("{possessive}", lw["possessive"]),
+                    ("{pronoun}", lw["pronoun"])):
+        if ph in prompt and val:
+            prompt = prompt.replace(ph, val)
+    return prompt
+
+
+def build_workflow(c: dict, pdir=None, *, ref_image: str, ref_audio: str) -> dict:
     """Map a locked clip onto the H3 Ref2VA graph (the smoke-test topology)."""
     dur = int(c["body"].get("duration") or 5)
     length = max(H3_MIN_FRAMES, min(H3_MAX_FRAMES, dur * FPS))
     silent = bool(c.get("silent_audio"))
-    prompt = h3_prompt_tags((c["body"].get("prompt") or "").strip())
+    prompt = _expand_lead(pdir, (c["body"].get("prompt") or "").strip()) if pdir else (c["body"].get("prompt") or "").strip()
+    prompt = h3_prompt_tags(prompt)
     if "<Picture 1>" not in prompt:
         prompt = prompt + (" The woman matches <Picture 1>." if silent
                            else " The woman matches <Picture 1> and sings to <Audio 1>.")
@@ -366,7 +381,7 @@ def submit(pdir: Path, c: dict) -> tuple[str, dict]:
     handoff()       # stop the loaded Ollama model(s) and wait for the A4000s to free
     ensure_running()  # fresh ComfyUI process
     ref_image, ref_audio = _stage(pdir, c)
-    wf = build_workflow(c, ref_image=ref_image, ref_audio=ref_audio)
+    wf = build_workflow(c, pdir, ref_image=ref_image, ref_audio=ref_audio)
     data = json.loads(_http("POST", "/prompt", {"prompt": wf,
                                                 "extra_data": {"preview_method": "latent2rgb"}}))
     if "error" in data:
