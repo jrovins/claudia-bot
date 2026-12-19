@@ -569,6 +569,38 @@ Claudia as illustrated to pass the filter (`51-plates-api.md` §3.1).
    if kept, §7); never a third OpenRouter try.
 3. **Then cut away** (`61-lipsync.md` §8): the shot's motion clip, inserts, a wider or profile framing.
 
+### 6.6 Local H3 provider (`--provider local`)
+
+Runs MiniMax H3 on the user's own GPUs through ComfyUI (`slop/gen/comfyui.py`): no API, no money, one render at a time
+on the two A4000s. `slop clip batch CLIP... --yes` renders a set of local clips in one call (stops Ollama, submits and
+polls each clip, tears down ComfyUI, restarts Ollama).
+
+**How a local clip is built** (`comfyui.py build_workflow`): the start plate is the reference image; the song window is
+the reference audio; H3 sings to it and generates its own soundtrack. The prompt is tagged (`@ImageN`/`@AudioN` →
+`<Picture i>`/`<Audio N>`) and, if it does not already name the reference, gets a closing clause:
+`" The woman matches <Picture 1>."` (silent) or `" The woman matches <Picture 1> and sings to <Audio 1>."` (sung).
+
+**Differences from the hosted (OpenRouter/Higgsfield) clip path:**
+
+| | Hosted (`video.py build_body`) | Local (`comfyui.py build_workflow`) |
+|---|---|---|
+| **Prompt placeholders** | `{lead}`/`{far}`/`{her}`/`{possessive}` are **not expanded** — the prompt is sent verbatim (only plates expand them, `plates.py expand`) | **Expanded** from `project.json` lead (`_expand_lead`): `{lead}`/`{her}`→canon, `{far}`→far (falls back to canon if empty), `{possessive}`→poss, `{pronoun}`→pronoun |
+| **`{lead's}`** | not handled | not handled (same) |
+| **`silent_audio`** | n/a (hosted uses `generate_audio: false`) | top-level clip field: the window audio is written as silence, and the clip carries **no audio reference** (no `ref_audios`, no `audio_vae`, no "sings to" clause) — H3 has nothing to perform to, so motion is driven purely by the prompt text |
+| **`single_anchor`** | n/a | top-level clip field: pins the start plate at frame 0 only (drops the default midpoint `AddGuide` pin). For pure-motion no-face clips the double anchor drags the scene back to the start composition; face clips keep the double anchor for identity |
+| **Reference tags** | model-specific (`@Image1`, `<IMAGE_0>`, …) | H3-native (`<Picture i>`/`<Audio N>`) via `h3_prompt_tags` |
+| **Audio reference** | sent as an HTTPS URL (tunnel) or dropped | silent clips: none; sung clips: the window WAV staged into ComfyUI input |
+
+**Rules of thumb (measured on this box, 2× A4000 16 GB):**
+
+- H3 frame lengths are `17k+5` (124, 141, 158, …); the minimum is 124 frames (5.17 s at 24 fps).
+- Silent motion clips: the prompt **must** describe the motion explicitly (there is no audio to drive it), and must
+  not say "moving in time with @Audio1" (the audio is silence).
+- Run `slop clip batch` — never a loop of individual `clip submit` calls (each submit tears down the in-flight
+  ComfyUI process and kills the previous render).
+- Stop Ollama (`sudo systemctl stop ollama`) before the batch and wait for the A4000s to free (<1500 MiB each) or the
+  first render OOMs. The batch command does this.
+
 ---
 
 ## 7. Draft → finalize loops

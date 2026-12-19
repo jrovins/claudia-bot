@@ -293,8 +293,9 @@ def _expand_lead(pdir, prompt: str) -> str:
         lw = tpl.lead_words(load_project(pdir))
     except Exception:
         return prompt
+    far = lw["far"] or lw["canon"]
     for ph, val in (("{lead}", lw["canon"]), ("{her}", lw["canon"]),
-                    ("{far}", lw["far"]), ("{possessive}", lw["possessive"]),
+                    ("{far}", far), ("{possessive}", lw["possessive"]),
                     ("{pronoun}", lw["pronoun"])):
         if ph in prompt and val:
             prompt = prompt.replace(ph, val)
