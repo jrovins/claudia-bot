@@ -1674,7 +1674,7 @@ def batch(pdir: Path, cids: list[str], *, wait_s: float = 900.0, yes: bool = Fal
     # Stop the Ollama service up front so the A4000s free before the first render;
     # handoff() inside each submit waits for the cards to actually free. We restart
     # Ollama at the end.
-    subprocess.run(["systemctl", "stop", "ollama"], capture_output=True)
+    subprocess.run(["sudo", "systemctl", "stop", "ollama"], capture_output=True)
     lines.append("Ollama stopped; waiting for the A4000s to free")
     for i, cid in enumerate(cids):
         c = store.load(pdir, cid)
@@ -1707,7 +1707,7 @@ def batch(pdir: Path, cids: list[str], *, wait_s: float = 900.0, yes: bool = Fal
                 results.append({"clip": cid, "status": "still_rendering"})
     # Teardown ComfyUI and restart Ollama
     _comfyui.teardown()
-    subprocess.run(["systemctl", "start", "ollama"], capture_output=True)
+    subprocess.run(["sudo", "systemctl", "start", "ollama"], capture_output=True)
     lines.append("batch done: ComfyUI torn down, Ollama restarted")
     return {"clips": results, "text": "\n".join(lines)}
 
