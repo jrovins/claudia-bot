@@ -243,7 +243,8 @@ def transcribe(pdir: Path, windows: list[tuple[float, float]] | None = None, mod
     todo = [(a, b) for a, b in windows if _wkey(a, b) not in cache["windows"]]
     n_cached = len(windows) - len(todo)
     cost = 0.0
-    if todo:
+    key_env = None
+    if todo and model != "local":
         key_env = require_env("OPENROUTER_API_KEY", "needed for the Whisper fallback (about $0.002 per song)")
         rate = price_per_s(model, usd_per_s)
         est = estimate_usd(todo, model, rate)
@@ -253,19 +254,25 @@ def transcribe(pdir: Path, windows: list[tuple[float, float]] | None = None, mod
             k = windows.index((a, b))
             payload = {"model": model, "input_audio": {"data": _wav_b64(voc, a, b), "format": "wav"}, "language": "en",
                        "response_format": "verbose_json", "timestamp_granularities": ["word"]}
-            try:
-                d = post(payload, key_env)
-            except SlopError:
-                ledger.record(pdir, provider="openrouter", model=model, kind="stt", est_usd=0.0,
-                              units={"seconds": round(b - a, 2)}, status="failed", note=f"window {a}-{b}")
-                raise
-            usage = d.get("usage") or {}
-            real = usage.get("cost")
-            c = float(real) if real is not None else (b - a) * rate
-            cost += c
-            ledger.record(pdir, provider="openrouter", model=model, kind="stt", est_usd=round(c, 6),
-                          units={"seconds": round(b - a, 2), "usd": round(c, 8)}, request_id=d.get("_request_id"),
-                          status="ok", note=f"whisper window {a}-{b}")
+            if model == "local":
+                d = _local_transcribe(voc, a, b, k)
+                cost += 0.0
+                ledger.record(pdir, provider="local", model="faster-whisper-large-v3", kind="stt", est_usd=0.0,
+                              units={"seconds": round(b - a, 2)}, status="ok", note=f"whisper window {a}-{b}")
+            else:
+                try:
+                    d = post(payload, key_env)
+                except SlopError:
+                    ledger.record(pdir, provider="openrouter", model=model, kind="stt", est_usd=0.0,
+                                  units={"seconds": round(b - a, 2)}, status="failed", note=f"window {a}-{b}")
+                    raise
+                usage = d.get("usage") or {}
+                real = usage.get("cost")
+                c = float(real) if real is not None else (b - a) * rate
+                cost += c
+                ledger.record(pdir, provider="openrouter", model=model, kind="stt", est_usd=round(c, 6),
+                              units={"seconds": round(b - a, 2), "usd": round(c, 8)}, request_id=d.get("_request_id"),
+                              status="ok", note=f"whisper window {a}-{b}")
             ws = parse_words(d, a, k)
             if not ws and (d.get("text") or "").strip():
                 raise SlopError(f"{model} returned text but no word timestamps; pick a model that supports "
@@ -282,6 +289,33 @@ def transcribe(pdir: Path, windows: list[tuple[float, float]] | None = None, mod
     return {"model": model, "words": _assemble(cache, windows), "windows": windows, "cost_usd": round(cost, 7),
             "cost_total_usd": total, "cached": not todo, "cached_windows": n_cached,
             "tag": f"{model}@{cache.get('at')}"}
+
+
+LOCAL_MODEL = "faster-whisper-large-v3"
+_local_engine = None
+
+
+def _local_transcribe(vocals: Path, a: float, b: float, k: int) -> dict:
+    """faster-whisper (CTranslate2) on the local GPUs: same windowing and verbose_json-shaped result as OpenRouter,
+    for projects with no API key. Model weights come from HF_HOME (download once)."""
+    global _local_engine
+    import io
+    if _local_engine is None:
+        try:
+            from faster_whisper import WhisperModel
+        except ImportError as e:
+            raise SlopError("local Whisper needs faster-whisper: "
+                            "/home/jrovins/.claudia/venv/bin/python -m pip install faster-whisper") from e
+        _local_engine = WhisperModel(LOCAL_MODEL, device="cuda", compute_type="float16")
+    raw = run_ffmpeg(["-ss", f"{a:.3f}", "-t", f"{b - a:.3f}", "-i", str(vocals), "-ac", "1", "-ar", "16000",
+                      "-c:a", "pcm_s16le", "-f", "wav", "-"], what="cutting a whisper window")
+    segments, info = _local_engine.transcribe(io.BytesIO(raw), language="en", word_timestamps=True)
+    words, text = [], []
+    for s in segments:
+        text.append(s.text)
+        for w in s.words or []:
+            words.append({"word": w.word, "start": w.start, "end": w.end})
+    return {"text": "".join(text), "words": words}
 
 
 def list_models(timeout: float = 20.0) -> list[dict]:
