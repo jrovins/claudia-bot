@@ -39,12 +39,42 @@ SAVE_NODE = "10"               # SaveAudioAdvanced node id in the workflow below
 EST_MIN = {"clip": 2, "full": 5}
 
 
+# YuE2 only recognises plain section tags ([Verse], [Chorus], [Bridge], ...).
+# Numbering and stage directions ("[Verse 1 - spoken, deadpan]") are ignored as
+# section boundaries, so strip them down to the bare tag before building the graph.
+_SECTION_MAP = {
+    "verse": "Verse", "chorus": "Chorus", "bridge": "Bridge", "intro": "Intro",
+    "outro": "Outro", "pre-chorus": "Pre-Chorus", "post-chorus": "Post-Chorus",
+    "hook": "Hook", "drop": "Drop", "refrain": "Refrain", "break": "Break",
+    "solo": "Solo", "instrumental": "Instrumental",
+}
+
+def normalize_lyrics(lyrics: str) -> str:
+    """Reduce bracketed section tags to YuE2's plain form.
+    "[Verse 1 - spoken, deadpan]" -> "[Verse]"; unknown tags keep their first word."""
+    import re
+    def _fix(m):
+        inner = m.group(1).strip()
+        head = re.split(r"\s+[-:]\s*|[,]", inner, 1)[0].strip().lower()
+        if head in _SECTION_MAP:
+            return "[" + _SECTION_MAP[head] + "]"
+        for key in _SECTION_MAP:
+            if " " in key and key in head:
+                return "[" + _SECTION_MAP[key] + "]"
+        for word in head.split():
+            if word in _SECTION_MAP:
+                return "[" + _SECTION_MAP[word] + "]"
+        return "[" + (head.split()[0].title() if head else "Verse") + "]"
+    return re.sub(r"\[([^\]]+)\]", _fix, lyrics)
+
+
 def build_workflow(*, style: str, lyrics: str, seconds: float, seed: int,
                    ref_audio: str | None = None, prefix: str = "claudia/yue2") -> dict:
     """Map a song request onto the YuE2 graph (original: no reference; cover: SheetSage2
     melody ABC from the reference)."""
     if not style.strip():
         raise SlopError("empty YuE2 style: describe the genre, voice, tempo, instruments, mood")
+    lyrics = normalize_lyrics(lyrics)
     wf = {
         "1":  {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": CHECKPOINT}},
         "2":  {"class_type": "AudioEncoderLoader", "inputs": {"audio_encoder_name": AUDIO_ENCODER}},
