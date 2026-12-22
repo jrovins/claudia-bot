@@ -105,8 +105,9 @@ numbered sheet and ask "Is this her/him? Flag any wrong face." Record the answer
 Then, for the test batch and for every batch after it:
 
 1. **Write the book:** `slop plates book` writes `plates/prompts.md` (every prompt the board's plates will send) and
-   `plates/jobs.json` (the API jobs: `plate`, `prompt`, `aspect`, `n`, `model`, `shots`, and on lead plates the
-   anchor's `refs`, §3). `--only key1,key2,…` or `--missing` write a **subset** book, `plates/prompts-<batch>.md`,
+   `plates/jobs.json` (all image jobs merged by plate: the API jobs — `plate`, `prompt`, `aspect`, `n`, `model`,
+   `shots`, and on lead plates the anchor's `refs`, §3 — plus the local/MJ jobs marked `kind: "plate"`, which the
+   local batch renders and the API batch skips). `--only key1,key2,…` or `--missing` write a **subset** book, `plates/prompts-<batch>.md`,
    which is not the G5 book: `slop gate prompts --approve` needs the full `plates/prompts.md`. So pick the plates of a
    batch on the batch command instead: the test plates run with `gen image --jobs --only key1,key2,…`, later batches
    with `gen image --jobs --missing` (only plates with no candidates yet).

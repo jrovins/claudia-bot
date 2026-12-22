@@ -106,6 +106,9 @@ that way, or run `slop --project my-song job start -- analyze` yourself, then re
 4. **Lead** - Claudia by default: her identity text from the canon (`bible/LEAD.md`, `docs/05-claudia-gallery.md`),
    photographic, never illustrated; after her 4 test plates pass,
    `slop --project my-song lead --canon "..." --far "..."`. A new character only when the owner asks for one.
+   Local renders (qwen/flux) read a different canon than Midjourney: tune the model-specific override with
+   `slop --project my-song lead --local-canon "..." --local-far "..."` (`lead.local` in project.json) — it is baked
+   into `plates/jobs.json` only, the Midjourney paste blocks keep the base canon; `slop lead` (no flags) shows both.
 5. **Storyboard** - `slop --project my-song board draft`, then write every shot's TODOs with `board set`, `board fill`
    and `board device add` (validated against the engine), until `slop --project my-song board audit` passes; send
    the contact sheet; after the owner's yes: `slop --project my-song gate board --approve`.
@@ -163,7 +166,7 @@ or after the command name; the documented form is `slop --json --project NAME <c
 | `slop status` | stages done/missing/stale, gates (and what each approval covered), ledger spend, and the next step as a ready-to-run command |
 | `slop brief [TEXT] [--file F] [--date YYYY-MM-DD]` | record the owner's ask, verbatim and dated, under "The owner's ask" in `BRIEF.md` (no TEXT: print it); the same words are never added twice |
 | `slop projects [--root DIR]` | every project with its tier and next stage |
-| `slop lead [--canon T] [--far T] [--possessive T] [--noun T] [--pronoun P] [--none]` | show or set the lead's identity text in `project.json` (`--none`: the owner decided there is no lead); changes are logged in DECISIONS.md |
+| `slop lead [--canon T] [--far T] [--possessive T] [--noun T] [--pronoun P] [--none] [--local-canon T] [--local-far T] [--local-clear]` | show or set the lead's identity text in `project.json` (`--none`: the owner decided there is no lead); `--local-canon/--local-far` set a **model-specific** override (`lead.local`) used only by local renders (qwen/flux) — the base canon still feeds Midjourney, `--local-clear` removes it; no flags shows base + local side by side; changes are logged in DECISIONS.md |
 | `slop project set KEY VALUE [--note T] [--by WHO] [--owner-ok]` / `slop project show [KEY]` | set one dotted `project.json` key (look.accent, look.mode, tier, models.image, budget.*, ...), validated and logged in DECISIONS.md; raising or removing a money guard needs the owner's yes (`--owner-ok --by owner`); `show` prints project.json or one key |
 | `slop doctor [--quick] [--offline] [--net] [--profile minimal\|full]` | python, packages, ffmpeg + libx264, headless browser, cloudflared, OpenRouter key validity/limit (free endpoint), disk, RAM, CPU; `--net` probes the hosts setup needs |
 | `slop spend [--offline]` / `spend --freeze REASON` / `spend --unfreeze` | ledger estimate by provider vs budget caps, plus REAL OpenRouter key usage/limit/remaining and account balance (`"ok": false` when the key is set but real spend could not be read); `--freeze` records the owner's quality flag: no paid call until `--unfreeze` |

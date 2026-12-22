@@ -18,6 +18,7 @@ tier uses the image-edit model for fixes (§12).
 |---|---|
 | `board/shots.json` | input: each shot's `plate` key, `framing`, `lead_on_screen`, `type[].placement`, `mj_prompt` |
 | `project.json` → `lead.canon`, `lead.far`, `lead.possessive` | the pinned identity text (§5) |
+| `project.json` → `lead.local.canon`, `lead.local.far` (optional) | model-specific canon override for **local** renders (qwen/flux): written into `plates/jobs.json` only; the Midjourney paste blocks keep the base canon. Set with `slop lead --local-canon/--local-far`, clear with `--local-clear` |
 | `project.json` → `mj.params`, `mj.raw`, `mj.hd`, `mj.personalize` | `--ar 16:9`; Raw (default on), HD (default off) and personalization (default on, the P button): the owner's choices, asked once per project |
 | `plates/prompts.md` | the prompt book: every batch, every prompt, in the order it is pasted |
 | `plates/cands/<plate>/<k>.jpg` | the 4 candidates of a job, `k` = 1..4 (grid position) |
@@ -505,7 +506,7 @@ It writes:
 | `plates/mj/<batch>.perm-NN.txt` | one permutation paste each (≤ 4 / 10 / 40 prompts by plan, commas escaped, params after the braces; §8.3) |
 | `plates/mj/<batch>.lines.txt` | one prompt per line, with its params (Sheet A, §8.2) |
 | `plates/mj/<batch>.json` | the batch file that ingest uses to match downloads to prompts (§7.2) |
-| `plates/jobs.json` | the API image jobs, if any (`51-plates-api.md` §2.5) |
+| `plates/jobs.json` | the image jobs, merged by plate: API jobs **and** local/MJ jobs (`kind: "plate"`); the local batch renders the `kind: "plate"` jobs, the API batch bills the rest (`51-plates-api.md` §2.5) |
 
 Re-running rewrites the book for that batch (it is idempotent); use a new `--batch` name for every new batch. Record the
 owner's notes that caused a batch verbatim with `slop decide "<the owner's words>" --by owner`.

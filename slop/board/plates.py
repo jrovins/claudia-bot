@@ -6,7 +6,7 @@
       with their exact prompts, used by ingest to identify downloads; a subset never reuses a batch that holds other
       plates), plates/mj/<B>.perm-<k>.txt (one paste each: up to 4/10/40 prompts in Midjourney permutation braces, every
       inner comma escaped as "\\,", the params after the braces), plates/mj/<B>.lines.txt (one prompt per line, the
-      alternative) and plates/jobs.json (merged by plate) + plates/api/<plate>.txt (API image jobs, each with the exact
+      alternative) and plates/jobs.json (all image jobs merged by plate: API + local/MJ kind:"plate") + plates/api/<plate>.txt (API image jobs, each with the exact
       `slop -p P gen image --plate P --prompt-file F` command; project board.api_candidates, default 2 images a plate).
       Pre-flight (research 11-gap-6 §7.2): lint (framing first, canon, no-text tail, <= 800 chars, the FAR variant on
       FS/WS/EWS plates), the Fast GPU-minute estimate (jobs x 1.3 min HD, 0.8 SD), the queue rule (never more than 10
@@ -453,6 +453,12 @@ def book(pdir: Path, batch: str = "b01", only: list[str] | None = None, missing:
     if not valid_profile((proj.get("mj") or {}).get("profile")) and (proj.get("mj") or {}).get("profile"):
         warns.append("project.json mj.profile is not a profile code (placeholder?) — it is left out; put your own code "
                      "there or leave it empty")
+    lead_local = (proj.get("lead") or {}).get("local") or {}
+    proj_local = None
+    if lead_local and (lead_local.get("canon") or lead_local.get("far")):
+        _lead = {**(proj.get("lead") or {}), "canon": lead_local.get("canon") or (proj.get("lead") or {}).get("canon"),
+                 "far": lead_local.get("far") or (proj.get("lead") or {}).get("far")}
+        proj_local = {**proj, "lead": _lead}
     for e in ready:
         pr, w = expand(e["prompt"], e, proj)
         warns += w
@@ -465,7 +471,10 @@ def book(pdir: Path, batch: str = "b01", only: list[str] | None = None, missing:
                              "cmd": pcmd(pdir, f"gen image --plate {e['plate']} --prompt-file {rel(pdir, pf)} "
                                                f"--aspect-ratio {ar} --n {n}"), **({"sung": True} if e["sung"] else {})})
         else:
+            pr_local, w_local = expand(e["prompt"], e, proj_local) if proj_local else (pr, [])
+            warns += w_local
             mj_jobs.append({"job": e["plate"], "plate": e["plate"], "kind": "plate", "prompt": pr,
+                            **({"prompt_local": pr_local} if pr_local != pr else {}),
                             "params": mj_params(e, proj), "srefs": [], "irefs": e["irefs"], "expect_images": 4,
                             "shots": e["shots"], "lead": e["lead"], **({"sung": True} if e["sung"] else {})})
     files = []
@@ -495,10 +504,15 @@ def book(pdir: Path, batch: str = "b01", only: list[str] | None = None, missing:
         files.append(write_json(mjdir / f"{batch}.json", bj))
     anchored: list[str] = []
     decision = None
-    if api_jobs or (jp.is_file() and (anchor or no_anchor)):
+    if api_jobs or mj_jobs or (jp.is_file() and (anchor or no_anchor)):   # jobs.json is always regenerated (api + local) so a local render never reads stale prompts
         old_jobs = old_doc.get("jobs") or []
-        mine = {j["plate"] for j in api_jobs}
+        mine = {j["plate"] for j in api_jobs} | {j["plate"] for j in mj_jobs}
         merged = [j for j in old_jobs if isinstance(j, dict) and j.get("plate") not in mine] + api_jobs
+        for j in mj_jobs:
+            j = dict(j)
+            if j.get("prompt_local"):
+                j["prompt"] = j.pop("prompt_local")   # local render uses the model-specific canon
+            merged.append(j)
         for j in merged:                               # the anchor goes on every lead plate's job, the anchor's own aside
             if anc and j.get("plate") in lead_api and j.get("plate") != anc["plate"]:
                 _anchor_job(pdir, j, anc, old_refs)

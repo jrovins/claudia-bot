@@ -119,11 +119,13 @@ def build_workflow(model: str, prompt: str, *, width: int = 1344, height: int = 
     if refs:
         if len(refs) > 16:
             raise SlopError(f"Qwen takes at most 16 reference images (got {len(refs)}): drop some --ref")
+        images_dict = {}
         for i, fname in enumerate(refs):
             nid = str(20 + i)
             wf[nid] = {"class_type": "LoadImage", "inputs": {"image": fname}}
-            key = "image" if i == 0 else f"image_{i}"
-            wf["4"]["inputs"][key] = [nid, 0]
+            key = f"image_{i + 1}"          # autogrow template names: image_1..image_16
+            images_dict[key] = [nid, 0]
+        wf["4"]["inputs"]["images"] = images_dict
     return wf
 
 
@@ -149,9 +151,9 @@ def _plate_lead(pdir: Path) -> dict[str, bool]:
 def generate_jobs(pdir: Path, jobs_file: Path, *, model: str, only: list[str] | None = None,
                  missing: bool = False, n: int | None = None, seed: int | None = None,
                  refs: list[Path] | None = None, yes: bool = False) -> dict:
-    """Local plate batch (design: research/phase_d_local_plate_batch.md): run every job
-    of a plates/jobs.json file through the local stills provider — one --yes, one plate
-    per render, resumable, $0. `model` is flux | qwen (every plate) or auto (qwen for
+    """Local plate batch (design: research/phase_d_local_plate_batch.md): run every local job
+    (kind:"plate") of a plates/jobs.json file through the local stills provider — one --yes,
+    one plate per render, resumable, $0. API jobs in the same file are skipped. `model` is flux | qwen (every plate) or auto (qwen for
     every plate — the default). `refs` (Qwen plates only): reference images for an
     identity anchor; FLUX plates skip them (text-canon) with a warning. Renders are
     serial (one ComfyUI process); plates are grouped by resolved model so the weights
@@ -160,6 +162,7 @@ def generate_jobs(pdir: Path, jobs_file: Path, *, model: str, only: list[str] | 
         raise SlopError(f"local batch model: flux, qwen or auto (auto: qwen for every plate — the default; "
                         "flux is the explicit fallback)")
     jobs = images.load_jobs(pdir, jobs_file)
+    jobs = [j for j in jobs if j.get("kind") == "plate"]   # local batch renders the local/plate jobs only
     rows = images.plan_jobs(pdir, jobs, only=only, missing=missing)
     for r in rows:
         r["model"] = model if model != "auto" else "qwen"      # auto: qwen for every plate (the default)
@@ -226,15 +229,16 @@ def _stage_refs(refs: list[Path]) -> list[str]:
     """Copy reference images into ComfyUI's input dir; return their input filenames
     (Qwen refs only — the encoder's LoadImage nodes read them from there)."""
     in_dir = comfyui.input_dir()
-    in_dir.mkdir(parents=True, exist_ok=True)
+    sub = in_dir / "claudia"
+    sub.mkdir(parents=True, exist_ok=True)
     names = []
     for i, r in enumerate(refs):
         r = Path(r)
         if not r.is_file():
             raise SlopError(f"reference image not found: {r}")
-        name = f"claudia/plate-ref-{int(time.time())}-{i}{r.suffix.lower()}"
-        shutil.copy2(r, in_dir / name)
-        names.append(name)
+        name = f"plate-ref-{int(time.time())}-{i}{r.suffix.lower()}"
+        shutil.copy2(r, sub / name)
+        names.append(f"claudia/{name}")
     return names
 
 

@@ -1971,25 +1971,60 @@ def cmd_lead(args) -> dict:
             v = v.capitalize()
         if lead.get(f) != v:
             changes[f] = v
+    # model-specific local overrides (lead.local)
+    local = lead.get("local") if isinstance(lead.get("local"), dict) else {}
+    local_changes: dict = {}
+    for f in ("canon", "far"):
+        v = getattr(args, f"local_{f}", None)
+        if v is not None:
+            v = re.sub(r"\s+", " ", v).strip()
+            if local.get(f) != v:
+                local_changes[f] = v
+    if getattr(args, "local_clear", False):
+        if local:
+            local_changes = {}
+            lead.pop("local", None)
+            changes["local"] = "(cleared)"
     if args.none and not lead.get("none"):
         changes["none"] = True
     elif changes.get("canon") and lead.get("none"):
         changes["none"] = False  # a canon means there is a lead after all
     dec = None
-    if changes:
-        lead.update(changes)
+    if changes or local_changes:
+        if changes:
+            lead.update({k: v for k, v in changes.items() if k != "local"})
+            if changes.get("local") == "(cleared)":
+                lead.pop("local", None)
+        if local_changes:
+            lead["local"] = {**local, **local_changes}
         proj["lead"] = lead
         save_project(pdir, proj)
-        text = "lead " + "; ".join(f"{k} = \"{v}\"" for k, v in changes.items() if k != "none")
+        parts = [f"{k} = \"{v}\"" for k, v in changes.items() if k != "none" and k != "local"]
+        if changes.get("local") == "(cleared)":
+            parts.append("local overrides cleared")
+        for k, v in local_changes.items():
+            parts.append(f"local.{k} = \"{v}\"")
+        text = "lead " + "; ".join(parts)
         if changes.get("none") is True:
-            text = "no lead character in this video" + (f"; {text}" if len(changes) > 1 else "")
+            text = "no lead character in this video" + (f"; {text}" if len(parts) > 1 else "")
         dec = append_decision(pdir, text, by=args.by)
     show = {f: lead.get(f, "") for f in LEAD_FIELDS}
-    asked = bool(args.none) or any(getattr(args, f, None) is not None for f in LEAD_FIELDS)
-    lines = [("updated: " + ", ".join(changes) + " (logged in DECISIONS.md)") if changes else
-             ("no change" if asked else "the lead:")]
+    local = lead.get("local") if isinstance(lead.get("local"), dict) else {}
+    asked = (bool(args.none)
+             or any(getattr(args, f, None) is not None for f in LEAD_FIELDS)
+             or any(getattr(args, f"local_{f}", None) is not None for f in ("canon", "far"))
+             or getattr(args, "local_clear", False))
+    lines = [("updated: " + ", ".join(list(changes) + [f"local.{k}" for k in local_changes]) + " (logged in DECISIONS.md)")
+             if (changes or local_changes) else ("no change" if asked else "the lead:")]
     for f in LEAD_FIELDS:
         lines.append(f"  {f:<10} {show[f] or '-'}")
+    if local:
+        lines.append("  local:      model-specific overrides (used for local renders only):")
+        for f in ("canon", "far"):
+            lv = local.get(f, "")
+            base = show.get(f, "")
+            marker = "  (same as base)" if lv == base else ""
+            lines.append(f"    {f:<8} {lv or '-'}{marker}")
     if lead.get("none"):
         lines.append("lead.none: the owner decided there is no lead character (set board.lead_min to 0 in "
                      "project.json for the board audit)")
@@ -1998,8 +2033,10 @@ def cmd_lead(args) -> dict:
                      "hair/marks; outfit), then: " + _pcmd(pdir, 'lead --canon "TEXT" --far "SHORT TEXT"'))
     lines.append("canon = close/medium framings (framing words FIRST in the prompt, then the canon); far = a SHORT "
                  "variant for full-length shots; never use a face image as the identity reference")
-    return {"lead": show, "none": bool(lead.get("none")), "changed": sorted(changes), "decision": dec,
-            "text": "\n".join(lines)}
+    lines.append("local overrides: model-specific canon for local renders (qwen/flux); base canon is used for Midjourney. "
+                 "Set with --local-canon / --local-far; clear with --local-clear")
+    return {"lead": show, "local": local, "none": bool(lead.get("none")), "changed": sorted(changes) + sorted(local_changes),
+            "decision": dec, "text": "\n".join(lines)}
 
 
 # ====================================================================== project set / show
@@ -2752,6 +2789,9 @@ def register(sub) -> None:
                         "--canon \"a woman in her mid-twenties with ...\" --far \"a young woman with ...\"")
     p.add_argument("--canon", help="the pinned identity text: face, age, ethnicity, skin, hair, marks, outfit")
     p.add_argument("--far", help="a SHORT variant for full-length / wide shots")
+    p.add_argument("--local-canon", help="model-specific canon override for local renders (qwen/flux); base canon is used for Midjourney")
+    p.add_argument("--local-far", help="model-specific far override for local renders")
+    p.add_argument("--local-clear", action="store_true", help="remove the model-specific local overrides")
     p.add_argument("--possessive", help="e.g. \"the singer's\"")
     p.add_argument("--noun", help="how clip prompts name the lead (default \"the woman\")")
     p.add_argument("--pronoun", type=str.lower, choices=("she", "he", "they", "it"), help="default she")

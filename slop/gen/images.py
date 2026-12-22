@@ -13,8 +13,8 @@ Files: plates/cands/<plate>/<k>.<ext> (next free k) + <k>.json sidecar (prompt, 
 image is written, so two writers (batch workers, two shells) can never pick the same k and overwrite a paid image.
 
 Batch runner (`slop gen image --jobs [plates/jobs.json] [--only P,..] [--missing] [--yes]`): reads the API jobs that
-`slop plates book` writes ({"jobs":[{plate, prompt | prompt_file, aspect, n, model?, quality?, resolution?}]}) and runs
-them as ONE spend: one estimate for the whole batch, one confirmation (--yes), one budget check for the total before the
+`slop plates book` writes ({"jobs":[{plate, prompt | prompt_file, aspect, n, model?, quality?, resolution?}]}, merged
+with the local/MJ jobs marked kind:"plate", which this runner skips) and runs the API jobs as ONE spend: one estimate for the whole batch, one confirmation (--yes), one budget check for the total before the
 first call. Without --yes it is a dry run (nothing is sent). Resumable: a job counts the images it already made (the
 sidecars in plates/cands/<plate>/ with the same prompt, model, quality, resolution and aspect) and only makes the rest,
 so re-running the same command after an interruption continues where it stopped and never pays twice. Images made at
@@ -472,7 +472,10 @@ def plan_jobs(pdir: Path, jobs: list[dict], *, only: list[str] | None = None, mi
         m = model or j.get("model") or pmodel or DEFAULT_MODEL
         q = quality or j.get("quality")
         res = resolution or j.get("resolution")
-        asp = j.get("aspect") or "16:9"
+        asp = j.get("aspect")
+        if not asp:                                            # local/MJ jobs carry the aspect in `params` (--ar), not an `aspect` key
+            am = re.search(r"--ar\s+([0-9:]+)", j.get("params") or "")
+            asp = am.group(1) if am else "16:9"
         try:
             n = int(j.get("n") or 1)
         except (TypeError, ValueError):
@@ -541,6 +544,7 @@ def run_jobs(pdir: Path, jobs_file: Path, *, only: list[str] | None = None, miss
              refs: list[str] | None = None, seed: int | None = None, workers: int = 4,
              client: OpenRouter | None = None) -> dict:
     jobs = load_jobs(pdir, jobs_file)
+    jobs = [j for j in jobs if j.get("kind") != "plate"]   # paid batch bills the API jobs only
     rows = plan_jobs(pdir, jobs, only=only, missing=missing, model=model, quality=quality, resolution=resolution,
                      refs=refs)
     todo = [r for r in rows if not r["skip"]]

@@ -15,7 +15,7 @@ path (model "codex/imagegen", so `--jobs` re-runs skip images already made). Led
 
 Aspect ratio is a composition instruction in the prompt (the tool has no size argument); the sidecar records the real
 pixel size. Each image takes 1-4 minutes, so the command starts itself as a background `slop job` (`slop job wait ID`).
-`--jobs` runs plates/jobs.json one image at a time (a dry run without --yes, like the OpenRouter batch).
+`--jobs` runs the API jobs of plates/jobs.json one image at a time (a dry run without --yes, like the OpenRouter batch; local kind:"plate" jobs are skipped).
 References (`-i`): `--ref` takes an image file or a plate candidate PLATE[:K] (as in slop/gen/images.py; links are
 refused: the tool takes files), and a job's own "refs" (the lead anchor `slop plates book --anchor PLATE` writes into
 every lead plate's job) are attached too; resume counts only images made with the same references.
@@ -534,7 +534,8 @@ def run_jobs(pdir: Path, jobs_file: Path, *, only: list[str] | None = None, miss
              refs: list[str] | None = None, timeout: float = DEFAULT_TIMEOUT_S) -> dict:
     from ..job import write_progress
     from .images import _public_row, _ref_arg as ref_flag, _refs_note, load_jobs
-    rows = plan_jobs(pdir, load_jobs(pdir, jobs_file), only, missing, refs=refs)
+    jobs = [j for j in load_jobs(pdir, jobs_file) if j.get("kind") != "plate"]   # codex batch bills the API jobs only
+    rows = plan_jobs(pdir, jobs, only, missing, refs=refs)
     todo = [r for r in rows if not r["skip"]]
     n_img = sum(r["need"] for r in todo)
     try:

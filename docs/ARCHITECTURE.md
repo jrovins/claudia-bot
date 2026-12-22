@@ -106,8 +106,9 @@ claudia/
   board/shots.json        # §4.5 storyboard (source of truth for the edit)
   board/board.pdf|.jpg    # contact sheet for owner approval
   board/audit.json        # gate results
-  plates/prompts.md       # prompt book (Midjourney or API); plates/jobs.json = the API jobs (lead plates' jobs carry
-                          # "refs" + "anchor": the approved lead image, `slop plates book --anchor PLATE[:K]`)
+  plates/prompts.md       # prompt book (Midjourney or API); plates/jobs.json = all image jobs merged by plate
+                          # (API jobs + local/MJ `kind:"plate"` jobs; lead plates' API jobs carry "refs" + "anchor":
+                          # the approved lead image, `slop plates book --anchor PLATE[:K]`)
   plates/cands/<plate>/<k>.jpg ; plates/picks.json {plate: {file, cand_k, shot_ids[]}} ; plates/boxes.json
   clips/<clip>.json       # §4.6 one file per clip (request, takes, sync)
   clips/<clip>/take-N.mp4

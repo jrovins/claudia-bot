@@ -6,7 +6,7 @@
  "fps": 24,
  "size": [1920, 1080],
  "lead": {
-  "note": "identity is prompt TEXT (write it in bible/LEAD.md): pin face, age, ethnicity, skin + the canon; framing words first, then the canon; far = a SHORT variant for full-length shots; never a face image as the identity reference",
+  "note": "identity is prompt TEXT (write it in bible/LEAD.md): pin face, age, ethnicity, skin + the canon; framing words first, then the canon; far = a SHORT variant for full-length shots; never a face image as the identity reference. Optional: "local": {"canon": "", "far": ""} = a model-specific override used only by local renders (qwen/flux); the base canon feeds Midjourney. Set via `slop lead --local-canon/--local-far`.",
   "canon": "",
   "far": "",
   "possessive": "",
