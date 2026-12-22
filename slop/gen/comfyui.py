@@ -222,11 +222,18 @@ def handoff(timeout_s: float = 1200.0) -> None:
     SLOP_OLLAMA_HANDOFF_MODEL to stop only one."""
     model = os.environ.get("SLOP_OLLAMA_HANDOFF_MODEL", "")
     names = [model] if model else _loaded_models()
+    # Let any in-flight request finish before we ask Ollama to unload, so a stop
+    # mid-token doesn't leave the runner in a half-state that re-loads on the next hit.
+    if names:
+        time.sleep(5)
     for name in names:
         try:
             subprocess.run(["ollama", "stop", name], capture_output=True, timeout=60)
         except (OSError, subprocess.TimeoutExpired) as e:
             raise ProviderError(f"could not stop {name} (the A4000s must be free for H3): {e}") from e
+    # `ollama stop` returns before the runner actually releases VRAM; give it a beat.
+    if names:
+        time.sleep(5)
     _check_ollama_router()
     t0 = time.time()
     while _gpu_busy():
