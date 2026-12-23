@@ -183,7 +183,7 @@ def style_tail(proj: dict) -> tuple[str, list[str]]:
     return tail, warns
 
 
-def expand(prompt: str, e: dict, proj: dict) -> tuple[str, list[str]]:
+def expand(prompt: str, e: dict, proj: dict, local: bool = False) -> tuple[str, list[str]]:
     """Canon placeholders -> text; the canon inserted after the framing when a lead plate lacks it; the no-text tail."""
     warn: list[str] = []
     lead = proj.get("lead") or {}
@@ -237,8 +237,12 @@ def expand(prompt: str, e: dict, proj: dict) -> tuple[str, list[str]]:
                         "Midjourney would read it as a permutation. Remove the braces from the prompt.")
     if not any(w in pr[:90].lower() for w in FRAMING_WORDS):
         warn.append(f"{e['plate']}: start the prompt with its framing (close-up of / medium shot of / extreme wide shot of …)")
-    if len(pr) > 800:
-        warn.append(f"{e['plate']}: prompt is {len(pr)} characters (> 800 may be rewritten by Midjourney's Long Prompt)")
+    # Length ceiling is renderer-specific: Midjourney's Long Prompt rewrites past ~800 chars, but local
+    # renderers (qwen/flux) accept far more (qwen-image ~2000 chars). Warn per the target renderer.
+    limit = 1750 if local else 800
+    if len(pr) > limit:
+        why = "the local renderer's prompt budget" if local else "Midjourney's Long Prompt"
+        warn.append(f"{e['plate']}: prompt is {len(pr)} characters (> {limit} may be truncated/rewritten by {why})")
     return pr, warn
 
 
@@ -471,7 +475,7 @@ def book(pdir: Path, batch: str = "b01", only: list[str] | None = None, missing:
                              "cmd": pcmd(pdir, f"gen image --plate {e['plate']} --prompt-file {rel(pdir, pf)} "
                                                f"--aspect-ratio {ar} --n {n}"), **({"sung": True} if e["sung"] else {})})
         else:
-            pr_local, w_local = expand(e["prompt"], e, proj_local) if proj_local else (pr, [])
+            pr_local, w_local = expand(e["prompt"], e, proj_local, local=True) if proj_local else (pr, [])
             warns += w_local
             mj_jobs.append({"job": e["plate"], "plate": e["plate"], "kind": "plate", "prompt": pr,
                             **({"prompt_local": pr_local} if pr_local != pr else {}),
