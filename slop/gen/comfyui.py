@@ -222,10 +222,11 @@ def handoff(timeout_s: float = 1200.0) -> None:
     SLOP_OLLAMA_HANDOFF_MODEL to stop only one."""
     model = os.environ.get("SLOP_OLLAMA_HANDOFF_MODEL", "")
     names = [model] if model else _loaded_models()
-    # Let any in-flight request finish before we ask Ollama to unload, so a stop
-    # mid-token doesn't leave the runner in a half-state that re-loads on the next hit.
+    # Delay before stopping Ollama so the harness can flush pending inbox
+    # messages (the orchestrator runs on Ollama; stopping it mid-turn drops
+    # the connection and hangs inbox processing).
     if names:
-        time.sleep(5)
+        time.sleep(30)
     for name in names:
         try:
             subprocess.run(["ollama", "stop", name], capture_output=True, timeout=60)
@@ -387,7 +388,7 @@ def build_workflow(c: dict, pdir=None, *, ref_image: str, ref_audio: str) -> dic
 def submit(pdir: Path, c: dict) -> tuple[str, dict]:
     """Stage the inputs, build the workflow, submit to ComfyUI; return (prompt_id, workflow)."""
     teardown()      # kill any ComfyUI holding GPU memory from a previous render
-    handoff()       # stop the loaded Ollama model(s) and wait for the A4000s to free
+    handoff()       # 30 s delay (flush inbox) + stop the loaded Ollama model(s) + wait for GPUs free
     ensure_running()  # fresh ComfyUI process
     ref_image, ref_audio = _stage(pdir, c)
     wf = build_workflow(c, pdir, ref_image=ref_image, ref_audio=ref_audio)
