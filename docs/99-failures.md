@@ -249,3 +249,16 @@ between them · **[ops]** the owner's agent-swarm runs · **[tk]** found while b
 | M3 | A downloaded song file carries the generator's song id in its tags [EV] | file metadata | strip metadata on everything published | 90 §8 |
 | M4 | Real-person likeness risk [SP] | portraits of real people | only inside labelled AI IMAGE post cards, their own dated words, never speaking | 90 §5 |
 | M5 | A master posted without the AI disclosure [tk] | platform toggles missed | set each platform's AI/synthetic-content disclosure; name the tools in the post | 90 §5 |
+
+---
+
+## J. Local GPU / Ollama hand-off
+
+| # | Failure | Cause | Fix / rule now | See |
+|---|---|---|---|---|
+| J1 | Local H3/FLUX render OOMs: `Allocation on device would exceed allowed memory` / `VRAM grow failed` | the orchestrator runs on Ollama, which keeps its model resident on the same GPUs; a mid-render Ollama request (or the service reloading the model) fills the cards the render needs | stop the Ollama **service** (`sudo systemctl stop ollama`), not just the model; run the render as one bash command (stop → submit → poll loop → start); no LLM work during an H3/FLUX render | 97 §3, 60 §6.6 |
+| J2 | Standalone `clip submit` OOMs but `clip batch` works | `handoff()` only unloads the model (`ollama stop <model>`); the service stays up and reloads it on the next request | batch stops the whole service up front; standalone must too — use the one-bash-command wrapper | 97 §3 |
+| J3 | Ollama restart OOM-kills ComfyUI mid-render | `clip poll --wait 900` returns when the window expires even if the render is still running; the command then fell through to `sudo systemctl start ollama`, reloading the model onto the GPUs | loop the poll until the output contains "delivered" or "failed", *then* restart Ollama | 97 §3, 60 §6.6 |
+| J4 | `handoff()` drops the orchestrator's connection (unprocessed inbox) | stopping the model mid-turn can drop the connection before the harness collects pending inbox messages | `handoff()` sleeps 30 s before `ollama stop <model>` so the harness flushes in-flight traffic | 97 §3 |
+| J5 | Post-render degradation: `llama-server` offloads ~30% to CPU (1–2 words/s) | a surviving ComfyUI process keeps the H3 model on the GPUs; when the orchestrator model loads on top it offloads | per-render teardown — the GPUs are free before the orchestrator model reloads | 97 §3 |
+| J6 | H3 multi-GPU reset bug (ComfyUI #15760) | kernel/driver | `iommu=pt` + a newer driver mitigates it; on a stock kernel/driver, sustained multi-GPU H3 may need a reboot | local-docs/installation-notes.md |

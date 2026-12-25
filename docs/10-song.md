@@ -935,7 +935,47 @@ weaker than Suno's assignment on a paid plan. Tell the owner.
 
 ---
 
-## 10. What changes per tier
+## 10. Local song: YuE2-3B (`slop gen song --local`)
+
+**When:** the owner wants the song generated for $0 on their own GPUs (no Suno, no Lyria, no
+OpenRouter). The remote paths (Suno, Lyria) stay as before; `--local` is an additional choice.
+
+YuE2-3B (m-a-p, 3.58 B) renders a **full song — vocals + instruments** — from a **style**
+description and **lyrics** (with `[Verse]`/`[Chorus]`/`[Bridge]`/`[Outro]` tags). It first
+plans an editable **ABC score** (melody + chords) autoregressively, then renders 48 kHz
+stereo audio through a diffusion step. Output: 48 kHz stereo FLAC → 44.1 kHz stereo WAV
+master (`audio/song.wav`).
+
+**Two modes:**
+- **original** — style + lyrics → full ABC plan → render (no reference audio).
+- **cover** — style + lyrics + a reference song → SheetSage2 transcribes the reference into
+  a melody ABC → render (the official "Music Cover (YuE2)" topology).
+
+**The command:**
+
+```bash
+slop gen song --local [--seconds N] [--ref FILE] [--seed N] [--as-song] --yes
+```
+
+Prompt format: **style first, then a `Lyrics:` line, then the lyrics** (the marker splits
+style from lyrics; without it the whole prompt is the style — an instrumental). Lyric tags
+must be **plain** (`[Verse]`, `[Chorus]`, `[Bridge]`, `[Outro]`), one per line, a blank line
+between sections; stage directions go in the **style** field only.
+
+**Run it from a terminal / in the background, NOT inline in the orchestrator session** — the
+provider stops the loaded Ollama model and waits for the GPUs; any model request from the
+active session would reload it mid-render and OOM the render (the GPU hand-off, §3 of
+`97-local-gpu.md`).
+
+**Measured:** ~65–76 s for a 45–90 s song (one card, ~4.5 GB); a 30 s song rendered in 76 s
+cold. VRAM is flat up to 90 s; a 3–5 min full song is untested but should fit.
+
+**Licence:** CC BY-NC 4.0 + creator permission — fine for personal/creator use (including
+monetizing your songs); commercial product use needs a license from the team.
+
+---
+
+## 11. What changes per tier
 
 | | Quick | Studio | Director |
 |---|---|---|---|
@@ -945,7 +985,7 @@ weaker than Suno's assignment on a paid plan. Tell the owner.
 
 ---
 
-## 11. Checklists
+## 12. Checklists
 
 **Before G1 (concept)**
 - [ ] song questions answered and recorded verbatim
@@ -976,7 +1016,7 @@ weaker than Suno's assignment on a paid plan. Tell the owner.
 
 ---
 
-## 12. Common mistakes
+## 13. Common mistakes
 
 | Mistake | What happened | Do instead |
 |---|---|---|

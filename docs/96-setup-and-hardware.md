@@ -471,3 +471,38 @@ Not yet verified with real accounts or hardware: a full sign-in of each agent on
 read and Codex's rate limits on a real plan, Muse Code's credential keys, Codex image generation on a real ChatGPT
 plan, whether headless Gemini CLI can run shell commands, the lip-sync profile on any GPU, and the box-wide job slots
 on the real bot computer. Treat their first real run as a test and show the user the result.
+
+---
+
+## 11. Local GPU stack: ComfyUI + the local providers
+
+For the `local` provider (song via YuE2, stills via Qwen/FLUX, clips via H3 — see `97-local-gpu.md`), the box needs a
+local ComfyUI serving the models. The machine-specific install record (exact versions, model download locations,
+driver/kernel notes) lives in the project's `local-docs/installation-notes.md`; this is the general stack.
+
+**Components**
+
+| Component | What it is |
+|---|---|
+| **ComfyUI** | the inference server (HTTP API, default `http://127.0.0.1:8188`); runs the H3, YuE2, FLUX, and Qwen workflows |
+| **ComfyUI-H3-MultiStream** node | the H3 Ref2VA multi-GPU node pack (ships no weights) |
+| **Model set** | H3 INT8 ConvRot checkpoint + VAEs, FLUX.1 dev INT8 + encoders + ae VAE, Qwen-Image 2.1 Turbo INT8 + qwen3vl encoder + VAE, YuE2-3B INT8 + SheetSage2 audio encoder |
+
+**Env vars** (resolved by `slop/gpu/config.py` and the providers)
+
+| Var | Default | Meaning |
+|---|---|---|
+| `SLOP_COMFYUI_URL` | `http://127.0.0.1:8188` | ComfyUI base URL |
+| `SLOP_COMFYUI_INPUT_DIR` | `~/ComfyUI/input` | where plates/windows are staged |
+| `SLOP_OLLAMA_HANDOFF_MODEL` | `qwen3.8-mtp-draft3` | the model to stop before a render (`""` disables) |
+| `SLOP_GPU_UUIDS` | — | explicit render-GPU UUIDs (wins) |
+| `SLOP_GPU_INDICES` | — | explicit render-GPU `nvidia-smi` indices |
+| (auto-detect) | ≥ 16 GB cards | fallback when neither is set |
+
+**GPU selection:** UUIDs are preferred over indices (indices shift when cards come or go; UUIDs are stable). With
+neither set, every card with ≥ 16 GB is a render GPU.
+
+**The hand-off:** local renders need the render GPUs free. H3 and FLUX span both cards, so the orchestrator's Ollama
+model must be stopped for the render window — see `97-local-gpu.md` §3 for the one-bash-command pattern and the poll
+loop, and `99-failures.md` for the OOM root cause.
+

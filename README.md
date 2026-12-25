@@ -11,6 +11,10 @@ are the ones those videos were made with, generalised for any song and any user.
 **claudia.gallery is the #1 source of truth** (her canon, the films' records, the wiki), and wins over any doc here:
 connect its MCP server first (`docs/05-claudia-gallery.md`).
 
+## Local build (branch `Local-Claudia`)
+
+This branch adds a **fully local, $0 end-to-end pipeline**: the song (YuE2-3B), every still (Qwen-Image / FLUX) and every sung clip (H3 Ref2VA) are generated on the owner's own GPUs through a local ComfyUI — no OpenRouter, Higgsfield, Suno or Midjourney needed. It was proven on the `studio-test-1` project (a 152 s Claudia music video, 52 shots, 50 plates, 18 clips, verified master). The remote providers all still work; `local` is an additional choice. See **`Local-Render.md`** for the full overview (modules, GPU hand-off, measured profile, and the phase-by-phase design notes).
+
 How the Grok Bot works (three parts, one job each):
 
 | Part | Its job |

@@ -374,7 +374,54 @@ detects none by itself. Name one on a plate's picked image: `slop -p <name> plat
 
 ---
 
-## 8. Failure catalogue (API images)
+## 8. Local stills: Qwen-Image 2.1 / FLUX.1 (`slop gen image --local`)
+
+**When:** the owner wants plates rendered for $0 on their own GPUs (no OpenRouter/Codex image
+API). The API paths stay as before; `--local` is an additional choice.
+
+Two local image models, both INT8 ConvRot:
+
+| model | UNET | encoder | VAE | sampler | role |
+|---|---|---|---|---|---|
+| `qwen` (default) | Qwen-Image 2.1 Turbo (6.76 GB) | qwen3vl-8b (8.71 GB) | qwen 2.1 VAE | 8 fixed-sigma steps | fast, native 2K, follows detailed canon best — **Qwen Research License: non-commercial only** |
+| `flux` (fallback) | FLUX.1 dev (12.3 GB) | clip_l + t5xxl-fp8 | ae | 20 steps, euler/simple | general plate workhorse |
+
+Qwen is the default after A/B testing: it followed the detailed canon better and is ~3× faster.
+
+**The command:**
+
+```bash
+slop gen image --local --stills-model qwen|flux [--aspect-ratio 16:9] [--res 2K] [--seed N] (--plate NAME | --out FILE) --yes
+```
+
+16:9 maps to 1344×768 (the plate orientation); `--res 2K` doubles it. One image per run.
+
+**Identity / references:** the Qwen path supports reference images natively. The per-shot ref
+policy is: 6 lead refs on lead shots (`lead-ref-a` + `lead-ref-b` + 4 side refs), the
+scientist ref on scientist shots, the guard ref on guard shots — union across a multi-shot
+plate. Wardrobe is also baked into every `mj_prompt`.
+
+**Model-aware prompt length:** the prompt-length ceiling is model-specific — 800 chars for
+Midjourney (Long Prompt rewriting), 1750 for local qwen/flux. The book warns at the right
+ceiling for the model being used.
+
+**Model-specific canon:** local renders (qwen/flux) read a different canon than Midjourney.
+Tune it with `slop lead --local-canon "..." --local-far "..."` (`lead.local` in project.json) —
+it is baked into `plates/jobs.json` only; the Midjourney paste blocks keep the base canon.
+`--local-clear` removes it.
+
+**Run it from a terminal / in the background, NOT inline in the orchestrator session** — the
+provider stops the loaded Ollama model and waits for the GPUs (the GPU hand-off, §3 of
+`97-local-gpu.md`).
+
+**Measured (cold):** FLUX 1344×768 ~197–447 s; Qwen 1344×768 ~66–85 s. Qwen fits one card
+(~15.3 GB); FLUX spans both.
+
+**Licence:** Qwen-Image 2.1 is **non-commercial only**; FLUX.1 dev per its own licence.
+
+---
+
+## 9. Failure catalogue (API images)
 
 | Symptom | Cause | Fix |
 |---|---|---|

@@ -601,6 +601,28 @@ the reference audio (silent clips carry none). The prompt is tagged (`@ImageN`/`
 - Stop Ollama (`sudo systemctl stop ollama`) before the batch and wait for the A4000s to free (<1500 MiB each) or the
   first render OOMs. The batch command does this.
 
+**Standalone render (one clip, not a batch):** run it as **one bash command** that mirrors the batch — stop the
+Ollama *service*, submit, poll to completion, then restart the service:
+
+```bash
+source ~/.claudia/env.sh 2>/dev/null
+sudo systemctl stop ollama
+slop -p <project> clip submit <clip> --yes
+slop -p <project> clip poll <clip> --wait 900
+sudo systemctl start ollama
+```
+
+- `sudo systemctl stop ollama` kills router + `llama-server`, so the orchestrator model cannot reload onto the GPUs
+  during the render (a plain `ollama stop <model>` is not enough — the service reloads it on the next request).
+- **Poll loop:** `clip poll --wait 900` returns when the window expires even if the render is still running. Loop the
+  poll until the output contains "delivered" or "failed", *then* restart Ollama — otherwise the restart reloads the
+  model and OOM-kills ComfyUI mid-render.
+- The in-code `submit()`/`poll()` intentionally do not stop the service themselves (the orchestrator runs on it); the
+  service stop/start lives in this bash wrapper (or in `batch()`, which runs as its own process).
+
+The full GPU hand-off and the measured profile are in `97-local-gpu.md`; the OOM root cause and fix are in
+`99-failures.md` § Local GPU / Ollama hand-off.
+
 ---
 
 ## 7. Draft → finalize loops
