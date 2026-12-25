@@ -478,7 +478,7 @@ on the real bot computer. Treat their first real run as a test and show the user
 
 For the `local` provider (song via YuE2, stills via Qwen/FLUX, clips via H3 — see `97-local-gpu.md`), the box needs a
 local ComfyUI serving the models. The machine-specific install record (exact versions, model download locations,
-driver/kernel notes) lives in the project's `local-docs/installation-notes.md`; this is the general stack.
+driver/kernel notes) lives in `../local-render/installation-notes.md`; this is the general stack.
 
 **Components**
 

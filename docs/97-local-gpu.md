@@ -7,7 +7,7 @@ VRAM and wall time.
 
 This doc is the single authoritative reference for the local pipeline. The per-stage how-tos
 live in the stage docs (linked below); the machine-specific install record and the phase-by-phase
-design notes live in the project's `local-docs/` directory (outside this repo).
+design notes live in the `local-render/` directory (beside `docs/`, in this repo).
 
 ## 1. What is local
 
@@ -117,7 +117,7 @@ Other env vars: `SLOP_COMFYUI_URL` (default `http://127.0.0.1:8188`), `SLOP_COMF
 3. **Keep the render GPUs free** for the render window — no other GPU workload.
 4. **`iommu=pt` + a newer driver** mitigates the H3 multi-GPU reset bug (ComfyUI #15760); on a
    stock kernel/driver, sustained multi-GPU H3 may need a reboot. See the install record in
-   `local-docs/`.
+   `../local-render/installation-notes.md`.
 
 ## 7. Licence notes
 
@@ -132,5 +132,4 @@ Other env vars: `SLOP_COMFYUI_URL` (default `http://127.0.0.1:8188`), `SLOP_COMF
   (H3), `20-analysis.md` (local whisper).
 - Setup: `96-setup-and-hardware.md` § Local GPU stack.
 - Failures: `99-failures.md` § Local GPU / Ollama hand-off.
-- Machine-specific install record + phase design notes: the project's `local-docs/` directory
-  (outside this repo).
+- Machine-specific install record + phase design notes: the `local-render/` directory (beside `docs/`).

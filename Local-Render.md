@@ -29,5 +29,6 @@ This branch was proven end-to-end on the `studio-test-1` project (a 152 s Claudi
 - `n8n/` — an optional n8n Queue-Mode stack + an Ollama update script.
 - `tools/` — GPU profiling, phase-0 prep, and local smoke tests.
 
-The machine-specific install record and the phase-by-phase design notes live in the project's `local-docs/`
-directory (beside this repo), not in `claudia-bot`.
+The machine-specific install record and the phase-by-phase design notes live in the
+`local-render/` directory (beside this file, in this repo): the overview docs at its top, the
+lesser design docs in `local-render/tldr/`.
