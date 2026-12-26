@@ -105,16 +105,38 @@ GPUs local renders use):
 - auto-detect: every card with `memory.total` ≥ 16 GB.
 
 UUIDs are preferred over indices: `nvidia-smi` indices shift when cards come or go, while UUIDs
-are stable.
+are stable. Auto-detect picks the "big cards" (≥ 16 GB); a combo that includes a sub-16 GB card
+(e.g. 24 GB + 8 GB) must be set explicitly with `SLOP_GPU_INDICES` / `SLOP_GPU_UUIDS`.
 
 Other env vars: `SLOP_COMFYUI_URL` (default `http://127.0.0.1:8188`), `SLOP_COMFYUI_INPUT_DIR`
 (default `~/ComfyUI/input`), `SLOP_OLLAMA_HANDOFF_MODEL` (the model to stop before a render;
 `""` disables).
 
+### 5.1 Capacity: total VRAM, not card count or size
+
+The render GPUs are **not** tied to a specific model, count, or size. ComfyUI/PyTorch span
+every visible card, so the only thing that matters is the **total VRAM** across the render
+GPUs (`slop/gpu/config.py::total_vram_mib`). A local render is refused *before* the hand-off
+(`slop/gen/comfyui.py::check_capacity`) when the total is below the job's measured peak:
+
+| job | measured peak (total VRAM) | fits on |
+|---|---|---|
+| H3 (clips) | ~28.7 GiB | 2×16, 2×24, 24+16, 24+8, single 32 GB — **not** a single 24/16 GB |
+| FLUX (stills) | ~28.8 GiB | same as H3 |
+| Qwen-Image (stills) | ~15.5 GiB | a single 16 GB card |
+| YuE2 (song) | ~4.5 GiB | a single 16 GB card |
+
+So 2×16 GB, 2×24 GB, a 24+16 GB or 24+8 GB pair, and a single 32 GB card all run H3/FLUX;
+a single 24 GB card runs Qwen/YuE2 but not H3/FLUX. On this machine the gate is informational
+(the measured numbers); on a different box it is a hard preflight that fails fast instead of
+mid-render. `ensure_running` also starts ComfyUI with `CUDA_VISIBLE_DEVICES` restricted to the
+render GPUs, so extra cards (a Quadro, a display card) never leak VRAM into a render.
+
 ## 6. Constraints
 
 1. **One H3 render at a time** — one ComfyUI process; a second submit tears down the first.
-2. **No orchestrator-model request during an H3 or FLUX render** (both span the cards).
+2. **No orchestrator-model request during an H3 or FLUX render** (both span the render GPUs —
+   they need ~29 GiB total VRAM; see §5.1).
 3. **Keep the render GPUs free** for the render window — no other GPU workload.
 4. **`iommu=pt` + a newer driver** mitigates the H3 multi-GPU reset bug (ComfyUI #15760); on a
    stock kernel/driver, sustained multi-GPU H3 may need a reboot. See the install record in

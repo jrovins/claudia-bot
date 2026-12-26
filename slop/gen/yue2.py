@@ -11,7 +11,7 @@ Two modes:
   original  style + lyrics -> full ABC plan -> render (no reference audio)
   cover     style + lyrics + reference audio -> SheetSage2 melody ABC -> render
 
-No tunnel, no hosting, no money: the only cost is time on the A4000s. The GPU hand-off
+No tunnel, no hosting, no money: the only cost is time on the render GPUs. The GPU hand-off
 and per-render ComfyUI lifecycle are shared with the H3 provider (comfyui.py).
 
 Env:
@@ -34,7 +34,7 @@ AUDIO_ENCODER = "sheetsage2_bf16.safetensors"
 SAVE_NODE = "10"               # SaveAudioAdvanced node id in the workflow below
 
 # measured on this machine (B.5, 2026-12-13): 30-90 s songs take 65-86 s including the
-# cold ComfyUI start + hand-off; ~4.5 GB on one A4000, flat 45-90 s. A 3-5 min full song
+# cold ComfyUI start + hand-off; ~4.5 GB on one render GPU, flat 45-90 s. A 3-5 min full song
 # is untested.
 EST_MIN = {"clip": 2, "full": 5}
 
@@ -118,14 +118,15 @@ def generate(pdir: Path, *, style: str, lyrics: str = "", seconds: float = 30.0,
              ref: str | None = None, seed: int | None = None, yes: bool = False,
              as_song: bool = True) -> dict:
     """Local YuE2 render: stage (cover reference), submit, poll, download the flac,
-    convert to the 44.1 kHz stereo master. $0 — time on the A4000s only."""
+    convert to the 44.1 kHz stereo master. $0 — time on the render GPUs only."""
     if not yes:
-        raise SlopError("local YuE2 generation costs $0 but ~{m} min on the A4000s: show the "
+        raise SlopError("local YuE2 generation costs $0 but ~{m} min on the render GPUs: show the "
                         "style/lyrics to the user and re-run with --yes".format(m=EST_MIN["full"] if seconds > 90 else EST_MIN["clip"]))
     seed = int(seed or 42)
     ref_name = _stage_ref(pdir, "song", ref)
     wf = build_workflow(style=style, lyrics=lyrics, seconds=seconds, seed=seed,
                         ref_audio=ref_name, prefix=f"claudia/yue2-song")
+    comfyui.check_capacity("yue2")   # fail fast on an under-provisioned machine, before the hand-off
     comfyui.teardown()
     comfyui.handoff()
     comfyui.ensure_running()

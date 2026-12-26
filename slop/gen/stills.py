@@ -8,7 +8,7 @@ Two local image models, both INT8 ConvRot (the comfy_kitchen quantization H3/YuE
            8 fixed-sigma steps (ManualSigmas) — native 2K, fast; the local stills
            complement (Qwen Research License: NON-COMMERCIAL only).
 
-Same submit-then-poll pattern as the H3/YuE2 providers, $0 cost (time on the A4000s).
+Same submit-then-poll pattern as the H3/YuE2 providers, $0 cost (time on the render GPUs).
 The GPU hand-off and per-render ComfyUI lifecycle are shared (comfyui.py).
 
 Env:
@@ -169,7 +169,7 @@ def generate_jobs(pdir: Path, jobs_file: Path, *, model: str, only: list[str] | 
     order = {"flux": 0, "qwen": 1}
     todo = sorted((r for r in rows if not r["skip"]), key=lambda r: (order[r["model"]], r["job"]))
     if not yes:
-        lines = [f"{len(todo)} local job(s), {sum(r['n'] for r in todo)} image(s), $0 — time on the A4000s"]
+        lines = [f"{len(todo)} local job(s), {sum(r['n'] for r in todo)} image(s), $0 — time on the render GPUs"]
         for r in todo:
             ref_note = ""
             if refs:
@@ -198,7 +198,7 @@ def generate_jobs(pdir: Path, jobs_file: Path, *, model: str, only: list[str] | 
                                        refs=plate_refs, yes=True)
                         break
                     except SlopError as e:
-                        # an orchestrator-model request mid-render reloads Qwen4 onto the A4000s and
+                        # an orchestrator-model request mid-render reloads Qwen4 onto the render GPUs and
                         # OOMs the render. Two CUDA OOM strings: "out of memory" and "VRAM grow failed".
                         # A CUDA OOM mid-execution corrupts the CUDA context, so the retry must run on a
                         # FRESH ComfyUI process: teardown (kill the corrupted one) then handoff (make sure
@@ -215,7 +215,7 @@ def generate_jobs(pdir: Path, jobs_file: Path, *, model: str, only: list[str] | 
                     done.append({"plate": r["plate"], "model": r["model"], "file": res["files"][0]})
     finally:
         comfyui.restore()   # handoff() stopped the Ollama service; bring it back (no-op if already up)
-    lines = [f"{len(todo)} local job(s): {len(done)} image(s) rendered, $0 — time on the A4000s"]
+    lines = [f"{len(todo)} local job(s): {len(done)} image(s) rendered, $0 — time on the render GPUs"]
     for d in done:
         lines.append(f"  {d['plate']:<24} {d['model']:<5} {d['file']}")
     for f in failed:
@@ -249,13 +249,13 @@ def generate(pdir: Path, *, model: str, prompt: str, width: int = 1344, height: 
              seed: int | None = None, out: Path | None = None, out_dir: Path | None = None,
              prefix: str | None = None, refs: list[Path] | None = None, yes: bool = False) -> dict:
     """Local stills render: submit, poll, download the PNG, then tear down ComfyUI.
-    $0 — time on the A4000s only. `out` (explicit file) or `out_dir` (a plate's
+    $0 — time on the render GPUs only. `out` (explicit file) or `out_dir` (a plate's
     candidates dir: plates/cands/<plate>/, the <k>.png + sidecar are claimed like the
     OpenRouter path). `refs` (Qwen only): reference images for an identity anchor."""
     if out is None and out_dir is None:
         raise SlopError("say where the image goes: --plate NAME (plates/cands/NAME/<k>.png) or --out FILE")
     if not yes:
-        raise SlopError(f"local {model} stills cost $0 but a few minutes on the A4000s: show the "
+        raise SlopError(f"local {model} stills cost $0 but a few minutes on the render GPUs: show the "
                         "prompt to the user and re-run with --yes")
     # a fixed seed makes every render identical (diffusion is deterministic given a seed),
     # so the default is a fresh random seed per render, recorded in the sidecar
@@ -264,6 +264,7 @@ def generate(pdir: Path, *, model: str, prompt: str, width: int = 1344, height: 
     ref_names = _stage_refs(refs) if refs else None
     wf = build_workflow(model, prompt, width=w, height=h, seed=seed,
                         prefix=prefix or f"claudia/plate-{model}", refs=ref_names)
+    comfyui.check_capacity(model)   # fail fast on an under-provisioned machine, before the hand-off
     comfyui.teardown()
     comfyui.handoff()
     comfyui.ensure_running()

@@ -171,7 +171,7 @@ def cmd_image(a) -> dict:
                             out_dir=(pdir / "plates" / "cands" / a.plate) if a.plate else None,
                             seed=a.seed, refs=refs, yes=a.yes)
         ref_note = f" + {len(refs)} ref(s)" if refs else ""
-        return {**r, "text": f"local {r['model']} still ({r['width']}x{r['height']}, $0 — time on the A4000s{ref_note}): " + ", ".join(r["files"])}
+        return {**r, "text": f"local {r['model']} still ({r['width']}x{r['height']}, $0 — time on the render GPUs{ref_note}): " + ", ".join(r["files"])}
     from . import models as M, images as IM
     model = a.model or M.resolve(load_project(pdir), "image", IM.DEFAULT_MODEL, "image")
     if not (a.plate or a.out):
@@ -228,7 +228,7 @@ def cmd_song(a) -> dict:
         r = yue2.generate(pdir, style=style, lyrics=lyrics, seconds=a.seconds,
                           ref=a.ref, seed=a.seed, yes=a.yes, as_song=a.as_song)
         return {**r, "text": f"YuE2 song -> {r['flac']}" + (f" (master: {r['song']})" if r.get("song") else "")
-                             + f" ({r['mode']}, {r['seconds']:.0f} s, $0 — time on the A4000s). Audition it before analysis."}
+                             + f" ({r['mode']}, {r['seconds']:.0f} s, $0 — time on the render GPUs). Audition it before analysis."}
     r = song.generate(pdir, prompt, kind="clip" if a.clip else "pro", model=a.model, yes=a.yes, as_song=a.as_song, seed=a.seed)
     return {**r, "text": f"Lyria song -> {r['mp3']}" + (f" (master: {r['song']})" if r.get("song") else "")
                          + f"; text -> {r['text_file']}. Licence: Google does not claim the output but grants no explicit "
@@ -529,7 +529,7 @@ def register(sub) -> None:
     p.add_argument("--missing", action="store_true", help="--jobs: skip plates that already have any candidate image")
     p.add_argument("--workers", type=int, default=4, help="--jobs: calls in parallel (default 4, max 8)")
     p.add_argument("--model", help="default: project models.image, else openai/gpt-image-2")
-    p.add_argument("--local", action="store_true", help="local stills on the A4000s ($0): --stills-model flux|qwen")
+    p.add_argument("--local", action="store_true", help="local stills on the render GPUs ($0): --stills-model flux|qwen")
     p.add_argument("--stills-model", choices=["flux", "qwen", "auto"],
                    help="local: FLUX.1 dev (flux), Qwen-Image 2.1 Turbo (qwen), or auto (lead plates -> flux, scenes -> qwen)")
     p.add_argument("--aspect-ratio", default="16:9"); p.add_argument("--res", default=None, help="512|1K|2K|4K")
@@ -554,7 +554,7 @@ def register(sub) -> None:
     p = gs.add_parser("song", help="generate a song: Lyria via OpenRouter (~$0.08; --clip 30 s ~$0.04) or local YuE2 (--local, $0)")
     p.add_argument("--prompt"); p.add_argument("--prompt-file"); p.add_argument("--clip", action="store_true")
     p.add_argument("--model"); p.add_argument("--seed", type=int)
-    p.add_argument("--local", action="store_true", help="local YuE2-3B render on the A4000s ($0; prompt = style, then a 'Lyrics:' line + lyrics)")
+    p.add_argument("--local", action="store_true", help="local YuE2-3B render on the render GPUs ($0; prompt = style, then a 'Lyrics:' line + lyrics)")
     p.add_argument("--seconds", type=float, default=30.0, help="YuE2 target duration (default 30 s)")
     p.add_argument("--ref", help="YuE2 cover: a reference song to transcribe the melody from")
     p.add_argument("--as-song", action="store_true", help="also write audio/song.wav (44.1 kHz stereo master)")

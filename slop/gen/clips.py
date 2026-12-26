@@ -1434,7 +1434,7 @@ def _submit_local(pdir: Path, c: dict, *, yes: bool) -> dict:
     """Local H3 render: stage the plate + window, submit to ComfyUI, record a $0 take."""
     cid = c["id"]
     dur = int(c["body"].get("duration") or 5)
-    est_min = 4 if _comfyui.weight_cache_warm() else 13      # measured (B.5): 750 s cold (124 frames, both A4000s); warm ~4 min
+    est_min = 4 if _comfyui.weight_cache_warm() else 13      # measured (B.5): 750 s cold (124 frames, 2x16 GB); warm ~4 min (slower on less VRAM)
     ledger.check_budget(pdir, "local", add_usd=0.0, yes=yes)
     try:
         prompt_id, wf = _comfyui.submit(pdir, c)
@@ -1448,10 +1448,10 @@ def _submit_local(pdir: Path, c: dict, *, yes: bool) -> dict:
     store.save(pdir, c)
     ledger.record(pdir, provider="local", model=_comfyui.MODEL, kind="video", est_usd=0.0, request_id=prompt_id,
                   status="submitted", units={"clip": cid, "take": tk["n"], "duration": dur},
-                  note="local H3 render (no API cost; time on both A4000s)")
+                  note="local H3 render (no API cost; time on the render GPUs)")
     return {"clip": cid, "take": tk["n"], "job": prompt_id, "est_usd": 0.0, "warnings": [],
             "text": f"{cid} take {tk['n']} submitted to local ComfyUI ({_comfyui.MODEL}, {dur} s, "
-                    f"~{est_min} min on both A4000s): slop clip poll {cid} --wait 900"}
+                    f"~{est_min} min on the render GPUs): slop clip poll {cid} --wait 900"}
 
 
 @project_hints
@@ -1670,17 +1670,17 @@ def poll(pdir: Path, cids: list[str] | None = None, *, wait_s: float = 0.0, job_
 
 def batch(pdir: Path, cids: list[str], *, wait_s: float = 900.0, yes: bool = False) -> dict:
     """Render a batch of local H3 clips in one call: for each clip, submit (teardown + handoff + fresh ComfyUI + enqueue)
-    then poll to completion. After the last clip, tear down ComfyUI and restart Ollama so the A4000s are free for the
+    then poll to completion. After the last clip, tear down ComfyUI and restart Ollama so the render GPUs are free for the
     orchestrator. One GPU hand-off per clip (inside submit), one ComfyUI teardown per clip (inside poll)."""
     import subprocess, time
     from . import comfyui as _comfyui
     results, lines = [], []
-    # Stop the Ollama service up front so the A4000s free before the first render. The
+    # Stop the Ollama service up front so the render GPUs free before the first render. The
     # batch owns the service lifecycle: it stays down between clips (poll is called with
     # restore_ollama=False) and is restarted once at the end. handoff() inside each submit
     # sees the service already down and just waits for the cards to free.
     subprocess.run(["sudo", "systemctl", "stop", "ollama"], capture_output=True)
-    lines.append("Ollama stopped; waiting for the A4000s to free")
+    lines.append("Ollama stopped; waiting for the render GPUs to free")
     for i, cid in enumerate(cids):
         c = store.load(pdir, cid)
         if c.get("provider") != "local":

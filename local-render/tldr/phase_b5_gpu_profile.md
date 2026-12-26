@@ -73,7 +73,25 @@ thresholds (2 GB free per card) are correct.
    kernel 7.0.0-48 + driver 580.196.07 with no `iommu=pt`. Sustained multi-GPU H3 needs the
    reboot.
 
-## 5. Open items
+## 5. Total-VRAM generalization (2026-12-26)
+
+The peaks above are **total VRAM across the render GPUs**, and that is the only thing that
+matters: ComfyUI/PyTorch span every visible card. The generalization (implemented in
+`slop/gen/comfyui.py::check_capacity` + `slop/gpu/config.py::total_vram_mib`):
+
+| job | total VRAM needed | 2×16 | 2×24 | 24+16 | 24+8 | single 32 | single 24 | single 16 |
+|---|---|---|---|---|---|---|---|---|
+| H3 | ~28.7 GiB | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ |
+| FLUX | ~28.8 GiB | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ |
+| Qwen | ~15.5 GiB | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| YuE2 | ~4.5 GiB | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+
+So the render GPUs are not tied to a specific model, count, or size — any combination of
+cards (NVIDIA for now; non-NVIDIA detection is a later step) works as long as the total
+VRAM covers the job. A sub-16 GB card in the combo must be selected explicitly
+(`SLOP_GPU_INDICES` / `SLOP_GPU_UUIDS`) since auto-detect picks the ≥ 16 GB cards.
+
+## 6. Open items
 
 - **YuE2 full-song render (3–5 min)**: untested; the flat VRAM trend to 90 s suggests it
   fits, but confirm before relying on it.

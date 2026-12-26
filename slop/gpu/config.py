@@ -1,5 +1,5 @@
 """Render-GPU configuration — the single source of truth for WHICH GPUs local renders
-use (the A4000s on this machine).
+use (the render GPUs on this machine — any combination of cards, any sizes/count).
 
 Resolution order (simple, no config file):
   1. SLOP_GPU_UUIDS="uuid1,uuid2"   explicit, wins (stable across index changes)
@@ -80,3 +80,13 @@ def render_gpus(cfg: GpuConfig | None = None) -> list[dict]:
     cfg = cfg or load()
     by_uuid = {g["uuid"]: g for g in _all_gpus()}
     return [by_uuid[u] for u in cfg.uuids if u in by_uuid]
+
+
+def total_vram_mib(cfg: GpuConfig | None = None) -> int:
+    """Total VRAM (MiB) across the render GPUs, from one nvidia-smi snapshot. This is
+    what the capacity gate (comfyui.check_capacity) checks a job's measured requirement
+    against: ComfyUI/PyTorch span every visible card, so the constraint is TOTAL VRAM,
+    not card count, card size, or vendor — 2x16, 2x24, 24+16, 24+8, or a single 32 GB
+    card all work as long as the sum is enough."""
+    cfg = cfg or load()
+    return sum(g["total_mib"] for g in render_gpus(cfg))

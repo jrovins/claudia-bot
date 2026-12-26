@@ -2,8 +2,8 @@
 
 The clip's start plate is the reference image, the song window is the reference audio; H3 sings to it and
 generates its own soundtrack (verified in the 2026-12-12 smoke test) — so `slop clip sync` (avsync) decides
-how much of the take stays in the cut. No tunnel, no hosting, no money: the only cost is time on the two
-A4000s, and one H3 render runs at a time (one ComfyUI process).
+how much of the take stays in the cut. No tunnel, no hosting, no money: the only cost is time on the render
+GPUs (any combination of cards — see check_capacity), and one H3 render runs at a time (one ComfyUI process).
 
 Env:
   SLOP_COMFYUI_URL          base URL (default http://127.0.0.1:8188)
@@ -46,6 +46,50 @@ def base_url() -> str:
 
 def input_dir() -> Path:
     return Path(os.environ.get("SLOP_COMFYUI_INPUT_DIR", str(Path.home() / "ComfyUI" / "input")))
+
+
+# Measured peak VRAM (GiB) per job, TOTAL across the render GPUs (B.5 profile, 2026-12-13,
+# 2x 16 GB). ComfyUI/PyTorch span every visible card, so the gate is on TOTAL VRAM,
+# not card count or size: 2x16, 2x24, 24+16, 24+8, or a single 32 GB card all pass H3/FLUX
+# (28.7/28.8 GiB); a single 24 GB card does not. The gate is informational on this machine
+# (the measured numbers) and a hard preflight on others (fail before the hand-off, not
+# mid-render).
+REQUIREMENTS_GIB = {
+    "h3": 28.7,        # clips: 15.5 + 13.3 across the render GPUs (750 s cold)
+    "flux": 28.8,      # stills: 12.3 GB UNET + 4.8 GB T5-XXL fp8 (447 s cold)
+    "qwen": 15.5,      # stills: 6.8 GB UNET + 8.8 GB encoder (85 s)
+    "yue2": 4.5,       # song: autoregressive plan + codec sampling, flat 45-90 s
+}
+
+
+def check_capacity(job: str) -> None:
+    """Refuse a local render whose measured VRAM requirement exceeds the total VRAM of
+    the render GPUs — BEFORE the hand-off, so an under-provisioned machine fails fast
+    instead of mid-render. `job` is one of REQUIREMENTS_GIB (h3, flux, qwen, yue2)."""
+    req = REQUIREMENTS_GIB[job]
+    total_gib = gpc.total_vram_mib() / 1024
+    if total_gib < req:
+        names = ", ".join(g["name"] for g in gpc.render_gpus()) or "(none detected)"
+        raise ProviderError(f"{job} needs ~{req:g} GiB total VRAM, but the render GPUs have "
+                            f"~{total_gib:g} GiB ({names}). H3 and FLUX span every visible card, "
+                            f"so add VRAM (or pick qwen/yue2, which fit one 16 GB card).")
+
+
+def gpu_env() -> dict:
+    """The CUDA_VISIBLE_DEVICES env for a fresh ComfyUI process, restricted to the render
+    GPUs (nvidia-smi indices, comma-joined). Empty dict = no restriction (all cards
+    visible — correct when the render GPUs are every card, the common case). Keeps a
+    machine with extra cards (a Quadro, a display card) from leaking VRAM to a render."""
+    try:
+        allg = gpc._all_gpus()
+    except Exception:
+        return {}
+    if not allg:
+        return {}
+    want = {g["index"] for g in gpc.render_gpus()}
+    if want == {g["index"] for g in allg}:
+        return {}
+    return {"CUDA_VISIBLE_DEVICES": ",".join(str(i) for i in sorted(want))}
 
 
 def _http(method: str, path: str, data: dict | None = None, timeout: int = 60) -> bytes:
@@ -143,7 +187,7 @@ def _foreign_gpu_apps() -> list[str]:
 
 def teardown(timeout_s: float = 300.0) -> None:
     """Kill the ComfyUI process and wait until ITS allocations are gone (no non-Ollama
-    compute apps on the A4000s). A ComfyUI that just finished a render keeps the H3 model
+    compute apps on the render GPUs). A ComfyUI that just finished a render keeps the H3 model
     on the GPUs; if the orchestrator model loads on top of that, it splits onto CPU and
     runs slow (the post-render degradation). ComfyUI is a per-render process for this
     reason. Only ComfyUI's VRAM is waited on here — the Ollama model is handoff()'s job,
@@ -169,9 +213,13 @@ def ensure_running(timeout_s: float = 300.0) -> None:
     # (submit, then exit) but the render runs ~13 min — as a child in the caller's
     # process group it gets reaped when the caller exits and the render dies. Its own
     # session keeps it alive; teardown() finds it by pattern (pkill -f), not by group.
+    # env: CUDA_VISIBLE_DEVICES restricted to the render GPUs (no-op when they are
+    # every card) so extra cards never leak VRAM into the render.
+    env = dict(os.environ)
+    env.update(gpu_env())
     subprocess.Popen([os.path.join(COMFYUI_DIR, "venv/bin/python"), "main.py",
                       "--listen", "127.0.0.1", "--port", "8188"],
-                     cwd=COMFYUI_DIR, stdout=log, stderr=log, start_new_session=True)
+                     cwd=COMFYUI_DIR, stdout=log, stderr=log, start_new_session=True, env=env)
     t0 = time.time()
     while not reachable():
         if time.time() - t0 > timeout_s:
@@ -181,8 +229,8 @@ def ensure_running(timeout_s: float = 300.0) -> None:
 
 def _check_ollama_router() -> None:
     """The respawning router must be the systemd one (it carries CUDA_VISIBLE_DEVICES,
-    pinning the model to the A4000s; a manually-started router has no env and can park
-    part of the model on a non-A4000 card, which then never frees for the render). Check
+    pinning the model to the render GPUs; a manually-started router has no env and can park
+    part of the model on a non-render card, which then never frees for the render). Check
     the router's parent (systemd = pid 1); if the env is readable, also require
     CUDA_VISIBLE_DEVICES to be set (any value — the exact indices are machine-specific).
     The provider cannot restart the service itself (no sudo) — it refuses with the exact
@@ -200,7 +248,7 @@ def _check_ollama_router() -> None:
             ppid = fh.read().split(") ")[1].split()[1]
         if ppid != "1":
             raise ProviderError(f"the Ollama router (pid {pid}) is not under systemd (ppid {ppid}): a manually-started "
-                                "router has no CUDA_VISIBLE_DEVICES and can load the model onto a non-A4000 card. "
+                                "router has no CUDA_VISIBLE_DEVICES and can load the model onto a non-render card. "
                                 "Fix: sudo systemctl restart ollama, then re-run the render")
     except OSError:
         return
@@ -211,7 +259,7 @@ def _check_ollama_router() -> None:
         return                                    # env not readable without sudo: the ppid check is the proxy
     if "CUDA_VISIBLE_DEVICES=" not in env:
         raise ProviderError(f"the Ollama router (pid {pid}) has no CUDA_VISIBLE_DEVICES in its env: it can load the "
-                            "model onto a non-A4000 card. Fix: sudo systemctl restart ollama, then re-run the render")
+                            "model onto a non-render card. Fix: sudo systemctl restart ollama, then re-run the render")
 
 
 def _ollama_service_active() -> bool:
@@ -225,7 +273,7 @@ def _ollama_service_active() -> bool:
 
 def _stop_ollama_service() -> bool:
     """Stop the whole Ollama service (systemctl). True on success. The service, not just the
-    model, must go: an active router reloads the model onto the A4000s on the next request,
+    model, must go: an active router reloads the model onto the render GPUs on the next request,
     which is what corrupts the hand-off (the orchestrator runs on Ollama)."""
     try:
         r = subprocess.run(["sudo", "systemctl", "stop", "ollama"], capture_output=True, text=True, timeout=60)
@@ -244,10 +292,10 @@ def _start_ollama_service() -> bool:
 
 
 def handoff(timeout_s: float = 1200.0) -> None:
-    """Free the A4000s: stop the Ollama SERVICE, then WAIT until the cards are actually
+    """Free the render GPUs: stop the Ollama SERVICE, then WAIT until the cards are actually
     free. Stopping the service (not just `ollama stop <model>`) is what makes the hand-off
     clean: the orchestrator runs on Ollama, so a live router reloads the model onto the
-    A4000s on the next request and splits it onto CPU (the 4%/96% offload). A service that
+    render GPUs on the next request and splits it onto CPU (the 4%/96% offload). A service that
     is already down (stopped by the batch, or by the orchestrator's bash wrapper before it
     ended its turn) is skipped — the brief connection errors at the end of the hand-off are
     expected and recoverable. Fallback: no systemd/sudo -> `ollama stop <model>`
@@ -265,7 +313,7 @@ def handoff(timeout_s: float = 1200.0) -> None:
                 try:
                     subprocess.run(["ollama", "stop", name], capture_output=True, timeout=60)
                 except (OSError, subprocess.TimeoutExpired) as e:
-                    raise ProviderError(f"could not stop {name} (the A4000s must be free for H3): {e}") from e
+                    raise ProviderError(f"could not stop {name} (the render GPUs must be free for H3): {e}") from e
             # `ollama stop` returns before the runner actually releases VRAM; give it a beat.
             if names:
                 time.sleep(5)
@@ -273,7 +321,7 @@ def handoff(timeout_s: float = 1200.0) -> None:
     t0 = time.time()
     while _gpu_busy():
         if time.time() - t0 > timeout_s:
-            raise ProviderError(f"the A4000s did not free up within {timeout_s:.0f}s "
+            raise ProviderError(f"the render GPUs did not free up within {timeout_s:.0f}s "
                                 f"(is another session still using the Ollama model?)")
         time.sleep(10)
 
@@ -434,8 +482,9 @@ def build_workflow(c: dict, pdir=None, *, ref_image: str, ref_audio: str) -> dic
 
 def submit(pdir: Path, c: dict) -> tuple[str, dict]:
     """Stage the inputs, build the workflow, submit to ComfyUI; return (prompt_id, workflow)."""
+    check_capacity("h3")   # fail fast on an under-provisioned machine, before the hand-off
     teardown()      # kill any ComfyUI holding GPU memory from a previous render
-    handoff()       # stop the Ollama service + wait for the A4000s to free
+    handoff()       # stop the Ollama service + wait for the render GPUs to free
     ensure_running()  # fresh ComfyUI process
     ref_image, ref_audio = _stage(pdir, c)
     wf = build_workflow(c, pdir, ref_image=ref_image, ref_audio=ref_audio)

@@ -4,7 +4,7 @@
 
 ## The problem
 
-Local clip renders run H3 on the two A4000s via ComfyUI. The orchestrator
+Local clip renders run H3 on the render GPUs via ComfyUI. The orchestrator
 (this agent) runs on **Ollama**, which keeps its model (`qwen3.8-mtp-draft3`,
 ~23 GB split across both cards) resident on the same GPUs. If Ollama reloads
 the model onto the cards while H3 is loading or sampling, the render OOMs:
@@ -33,7 +33,7 @@ subprocess.run(["sudo", "systemctl", "stop", "ollama"], ...)   # before the loop
 subprocess.run(["sudo", "systemctl", "start", "ollama"], ...)   # after the loop
 ```
 
-With the service down, nothing can reload the model, so H3 owns the A4000s for
+With the service down, nothing can reload the model, so H3 owns the render GPUs for
 the whole render. A standalone submit only called `handoff()` (model unload),
 leaving the service free to reload → OOM.
 
@@ -43,7 +43,7 @@ The service stop/start now lives **in code** in `comfyui.py`, so a standalone
 render no longer needs a bash wrapper:
 
 - `handoff()` runs `sudo systemctl stop ollama` (kills router + `llama-server`),
-  then waits for the A4000s to free. Fallback when there is no systemd/sudo:
+  then waits for the render GPUs to free. Fallback when there is no systemd/sudo:
   `ollama stop <model>`.
 - `restore()` (the pair of `handoff()`) runs `sudo systemctl start ollama` after
   the render — on both the success and the failure path. It is idempotent (a no-op
@@ -84,5 +84,5 @@ clean.
 ## Notes
 
 - `sudo` is passwordless on this box; `handoff()`/`restore()` rely on that.
-- Keep the A4000s free for H3: no other GPU workload should be running during
+- Keep the render GPUs free for H3: no other GPU workload should be running during
   the render window.

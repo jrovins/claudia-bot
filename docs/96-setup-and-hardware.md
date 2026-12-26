@@ -500,9 +500,11 @@ driver/kernel notes) lives in `../local-render/installation-notes.md`; this is t
 | (auto-detect) | ≥ 16 GB cards | fallback when neither is set |
 
 **GPU selection:** UUIDs are preferred over indices (indices shift when cards come or go; UUIDs are stable). With
-neither set, every card with ≥ 16 GB is a render GPU.
+neither set, every card with ≥ 16 GB is a render GPU. The render GPUs are not tied to a specific model, count, or
+size — the constraint is **total VRAM** (H3/FLUX need ~29 GiB, Qwen ~16 GiB, YuE2 ~5 GiB); see `97-local-gpu.md`
+§5.1 for the capacity table.
 
-**The hand-off:** local renders need the render GPUs free. H3 and FLUX span both cards, so the orchestrator's Ollama
-model must be stopped for the render window — see `97-local-gpu.md` §3 for the one-bash-command pattern and the poll
+**The hand-off:** local renders need the render GPUs free. H3 and FLUX span the render GPUs, so the orchestrator's
+Ollama model must be stopped for the render window — see `97-local-gpu.md` §3 for the one-bash-command pattern and the poll
 loop, and `99-failures.md` for the OOM root cause.
 
