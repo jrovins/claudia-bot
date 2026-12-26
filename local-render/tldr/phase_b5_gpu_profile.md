@@ -101,6 +101,11 @@ total; 24 is short); stills + song only = **16 GB** (Qwen ~15.5, YuE2 ~4.5). The
 enforces this — no code adjustment; it refuses an over-capacity job before the hand-off and
 names the shortfall.
 
+**TODO (deferred, later):** non-NVIDIA detection — replace the `nvidia-smi` layer
+(`config._all_gpus`, `comfyui._gpu_busy`/`_foreign_gpu_apps`, `gpu_env` CUDA_VISIBLE_DEVICES)
+with a vendor-neutral probe. The capacity gate is already vendor-neutral (reads total VRAM
+only).
+
 ## 6. Open items
 
 - **YuE2 full-song render (3–5 min)**: untested; the flat VRAM trend to 90 s suggests it
