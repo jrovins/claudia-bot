@@ -180,7 +180,7 @@ must be free.
 | 18. Design docs + implementation notes per subcomponent | Open — `next-steps.md` is the first implementation note; `docs/initial-research/repo_claudia_bot_local_port.md` covers the provider port |
 | 19–20. Documentation policy + strategy policy (global skills) | Open — policy work, after the docs are stable |
 | Product selection process doc | Open — small doc; n8n/ComfyUI/model choices are the first entries |
-| Skill porting plan | Open — scope in `harness-analysis.md` §3 (slop code + creative-prompt skills + MCP, split by layer) |
+| Skill porting plan | Open — scope in `tldr/harness-analysis.md` §3 (slop code + creative-prompt skills + MCP, split by layer) |
 | MCP in skills (claudia.gallery) | Open — confirm reachable/readable, then add as a skill |
 | Update documentation dependencies | Open — with the documentation policy (19) |
 

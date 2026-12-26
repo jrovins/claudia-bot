@@ -131,7 +131,7 @@ or everything in the orchestrator (loses the creative judgment).
 
 ---
 
-## 5. Decisions (CONFIRMED where marked; see `harness-analysis.md`)
+## 5. Decisions (CONFIRMED where marked; see `tldr/harness-analysis.md`)
 
 1. **Big brain model** — **CONFIRMED: no big brain, no Colibri, no async escalation.** Keep
    Qwen4-35B-A3B as the sole orchestrator LLM; hard steps run through it in **async mode at the highest thinking effort**.
@@ -141,7 +141,7 @@ or everything in the orchestrator (loses the creative judgment).
    → `docs/initial-research/production_orchestrator.md`, `docs/initial-research/orchestration-research.md`.
 3. **Skill porting** — **port `slop` code + creative-prompt skills + claudia.gallery MCP; split by
    layer** (deterministic → orchestrator, creative → prime-agent skills). Scope to finalize.
-   → `harness-analysis.md`.
+   → `tldr/harness-analysis.md`.
 
 ---
 
