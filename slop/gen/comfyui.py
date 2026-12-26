@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 import urllib.request
 from pathlib import Path
@@ -213,28 +214,72 @@ def _check_ollama_router() -> None:
                             "model onto a non-A4000 card. Fix: sudo systemctl restart ollama, then re-run the render")
 
 
+def _ollama_service_active() -> bool:
+    """True while the Ollama service (router + llama-server) is running."""
+    try:
+        out = subprocess.run(["pgrep", "-f", "ollama serve"], capture_output=True, text=True, timeout=15).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return bool(out.split())
+
+
+def _stop_ollama_service() -> bool:
+    """Stop the whole Ollama service (systemctl). True on success. The service, not just the
+    model, must go: an active router reloads the model onto the A4000s on the next request,
+    which is what corrupts the hand-off (the orchestrator runs on Ollama)."""
+    try:
+        r = subprocess.run(["sudo", "systemctl", "stop", "ollama"], capture_output=True, text=True, timeout=60)
+        return r.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _start_ollama_service() -> bool:
+    """Restart the Ollama service (systemctl). True on success."""
+    try:
+        r = subprocess.run(["sudo", "systemctl", "start", "ollama"], capture_output=True, text=True, timeout=60)
+        return r.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+# Set True when THIS process's handoff() stopped the Ollama service, so restore() knows it
+# is the one that must bring it back. A service stopped by an external wrapper (the
+# orchestrator ends its turn, a bash wrapper stops Ollama, renders, then restarts it) leaves
+# this False, so restore() stays a no-op and never races the wrapper.
+_SERVICE_STOPPED = False
+
+
 def handoff(timeout_s: float = 1200.0) -> None:
-    """Free the A4000s: stop the loaded Ollama model(s), then WAIT until the cards are
-    actually free. `ollama stop` returns immediately, but the weights linger until
-    keep-alive expires (and an active session reloads them on every request) — submitting
-    before they are gone OOMs the text encoder. By default ALL loaded models are stopped
-    (the production orchestrator, Qwen4, must also be off the cards); set
-    SLOP_OLLAMA_HANDOFF_MODEL to stop only one."""
-    model = os.environ.get("SLOP_OLLAMA_HANDOFF_MODEL", "")
-    names = [model] if model else _loaded_models()
-    # Delay before stopping Ollama so the harness can flush pending inbox
-    # messages (the orchestrator runs on Ollama; stopping it mid-turn drops
-    # the connection and hangs inbox processing).
-    if names:
-        time.sleep(30)
-    for name in names:
-        try:
-            subprocess.run(["ollama", "stop", name], capture_output=True, timeout=60)
-        except (OSError, subprocess.TimeoutExpired) as e:
-            raise ProviderError(f"could not stop {name} (the A4000s must be free for H3): {e}") from e
-    # `ollama stop` returns before the runner actually releases VRAM; give it a beat.
-    if names:
-        time.sleep(5)
+    """Free the A4000s: stop the Ollama SERVICE, then WAIT until the cards are actually
+    free. Stopping the service (not just `ollama stop <model>`) is what makes the hand-off
+    clean: the orchestrator runs on Ollama, so a live router reloads the model onto the
+    A4000s on the next request and splits it onto CPU (the 4%/96% offload). A service that
+    is already down (stopped by the batch, or by the orchestrator's bash wrapper before it
+    ended its turn) is skipped — the brief connection errors at the end of the hand-off are
+    expected and recoverable. Fallback: no systemd/sudo -> `ollama stop <model>`
+    (SLOP_OLLAMA_HANDOFF_MODEL picks the model; default: every loaded model)."""
+    global _SERVICE_STOPPED
+    _SERVICE_STOPPED = False
+    if _ollama_service_active():
+        print("\033[31mHANDOFF IN PROGRESS: the orchestrator LLM is being moved off the GPUs "
+              "for this render. Do not send any more prompts until the LLM resumes control."
+              " (the brief connection errors at the end of the handoff are expected and recoverable.)\033[0m",
+              file=sys.stderr, flush=True)
+        if _stop_ollama_service():
+            _SERVICE_STOPPED = True
+        else:
+            # no systemd/sudo: fall back to unloading the model(s)
+            model = os.environ.get("SLOP_OLLAMA_HANDOFF_MODEL", "")
+            names = [model] if model else _loaded_models()
+            for name in names:
+                try:
+                    subprocess.run(["ollama", "stop", name], capture_output=True, timeout=60)
+                except (OSError, subprocess.TimeoutExpired) as e:
+                    raise ProviderError(f"could not stop {name} (the A4000s must be free for H3): {e}") from e
+            # `ollama stop` returns before the runner actually releases VRAM; give it a beat.
+            if names:
+                time.sleep(5)
     _check_ollama_router()
     t0 = time.time()
     while _gpu_busy():
@@ -242,6 +287,21 @@ def handoff(timeout_s: float = 1200.0) -> None:
             raise ProviderError(f"the A4000s did not free up within {timeout_s:.0f}s "
                                 f"(is another session still using the Ollama model?)")
         time.sleep(10)
+
+
+def restore() -> None:
+    """Restart the Ollama service after a local render (the pair of handoff()). Only acts
+    when THIS process's handoff() stopped the service (the _SERVICE_STOPPED flag); a
+    service stopped by an external wrapper is left alone. Idempotent: a no-op when the
+    service is already up. The render flow calls this on both the success and the failure
+    path so the orchestrator never comes back to a stopped Ollama."""
+    global _SERVICE_STOPPED
+    if not _SERVICE_STOPPED:
+        return
+    _SERVICE_STOPPED = False
+    if _ollama_service_active():
+        return
+    _start_ollama_service()
 
 
 def _stage(pdir: Path, c: dict) -> tuple[str, str]:
@@ -388,7 +448,7 @@ def build_workflow(c: dict, pdir=None, *, ref_image: str, ref_audio: str) -> dic
 def submit(pdir: Path, c: dict) -> tuple[str, dict]:
     """Stage the inputs, build the workflow, submit to ComfyUI; return (prompt_id, workflow)."""
     teardown()      # kill any ComfyUI holding GPU memory from a previous render
-    handoff()       # 30 s delay (flush inbox) + stop the loaded Ollama model(s) + wait for GPUs free
+    handoff()       # stop the Ollama service + wait for the A4000s to free
     ensure_running()  # fresh ComfyUI process
     ref_image, ref_audio = _stage(pdir, c)
     wf = build_workflow(c, pdir, ref_image=ref_image, ref_audio=ref_audio)

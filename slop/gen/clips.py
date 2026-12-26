@@ -1550,7 +1550,7 @@ def finalize(pdir: Path, cid: str, take_n: int, *, yes: bool = False, dry: bool 
 # ------------------------------------------------------------------------------------------------ poll / ingest
 @project_hints
 def poll(pdir: Path, cids: list[str] | None = None, *, wait_s: float = 0.0, job_id: str | None = None,
-         client: OpenRouter | None = None, sleep=None) -> dict:
+         client: OpenRouter | None = None, sleep=None, restore_ollama: bool = True) -> dict:
     attached = None
     if job_id:
         if not cids or len(cids) != 1:
@@ -1597,6 +1597,8 @@ def poll(pdir: Path, cids: list[str] | None = None, *, wait_s: float = 0.0, job_
             status = entry.get("status") or {}
             if entry.get("_error"):
                 _comfyui.teardown()
+                if restore_ollama:
+                    _comfyui.restore()   # handoff() stopped the Ollama service; bring it back (no-op if already up)
                 ltk.update(status="failed", error=json.dumps(entry["_error"])[:600])
                 c["status"] = "locked"
                 lines.append(f"{c['id']}: take {ltk['n']} failed: {ltk['error']}")
@@ -1604,6 +1606,8 @@ def poll(pdir: Path, cids: list[str] | None = None, *, wait_s: float = 0.0, job_
                 out = store.take_path(pdir, c["id"], ltk["n"])
                 _comfyui.download_output(entry, out)
                 _comfyui.teardown()
+                if restore_ollama:
+                    _comfyui.restore()   # handoff() stopped the Ollama service; bring it back (no-op if already up)
                 ltk.update(status="delivered", file=store.rel(pdir, out), delivered=store.now(),
                            cost_usd=0.0, sha1=store.file_sha1(out))
                 c["status"] = "delivered"
@@ -1671,9 +1675,10 @@ def batch(pdir: Path, cids: list[str], *, wait_s: float = 900.0, yes: bool = Fal
     import subprocess, time
     from . import comfyui as _comfyui
     results, lines = [], []
-    # Stop the Ollama service up front so the A4000s free before the first render;
-    # handoff() inside each submit waits for the cards to actually free. We restart
-    # Ollama at the end.
+    # Stop the Ollama service up front so the A4000s free before the first render. The
+    # batch owns the service lifecycle: it stays down between clips (poll is called with
+    # restore_ollama=False) and is restarted once at the end. handoff() inside each submit
+    # sees the service already down and just waits for the cards to free.
     subprocess.run(["sudo", "systemctl", "stop", "ollama"], capture_output=True)
     lines.append("Ollama stopped; waiting for the A4000s to free")
     for i, cid in enumerate(cids):
@@ -1689,7 +1694,7 @@ def batch(pdir: Path, cids: list[str], *, wait_s: float = 900.0, yes: bool = Fal
             continue
         lines.append(f"{cid}: submitted take {r.get('take', '?')}")
         # Poll to completion
-        pr = poll(pdir, [cid], wait_s=wait_s)
+        pr = poll(pdir, [cid], wait_s=wait_s, restore_ollama=False)   # keep Ollama down between clips
         # Check result
         c2 = store.load(pdir, cid)
         takes = c2.get("takes") or []

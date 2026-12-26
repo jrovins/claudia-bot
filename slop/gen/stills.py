@@ -181,37 +181,40 @@ def generate_jobs(pdir: Path, jobs_file: Path, *, model: str, only: list[str] | 
     done: list[dict] = []
     failed: list[str] = []
     warnings: list[str] = []
-    for r in todo:
-        prompt = r["prompt"]            # plan_jobs already resolved it (job prompt or prompt_file)
-        w, h = _aspect_dims(r["aspect"])
-        plate_refs = refs if r["model"] == "qwen" else None
-        if refs and r["model"] == "flux":
-            warnings.append(f"{r['plate']}: FLUX takes no refs — rendered text-canon")
-        for i in range(int(n or r["n"])):
-            cseed = seed + i if seed is not None else None      # distinct seed per candidate
-            res = None
-            for attempt in (1, 2):
-                try:
-                    res = generate(pdir, model=r["model"], prompt=prompt, width=w, height=h,
-                                   out_dir=pdir / "plates" / "cands" / r["plate"], seed=cseed,
-                                   refs=plate_refs, yes=True)
-                    break
-                except SlopError as e:
-                    # an orchestrator-model request mid-render reloads Qwen4 onto the A4000s and
-                    # OOMs the render. Two CUDA OOM strings: "out of memory" and "VRAM grow failed".
-                    # A CUDA OOM mid-execution corrupts the CUDA context, so the retry must run on a
-                    # FRESH ComfyUI process: teardown (kill the corrupted one) then handoff (make sure
-                    # the orchestrator model is off the cards), then retry this candidate once.
-                    if attempt == 1 and ("out of memory" in str(e) or "VRAM grow failed" in str(e)):
-                        warnings.append(f"{r['plate']}: OOM mid-render (likely the orchestrator model "
-                                        "reloaded) — teardown + hand-off + one retry")
-                        comfyui.teardown()
-                        comfyui.handoff()
-                        continue
-                    failed.append(f"{r['plate']}: {e}")
-                    break
-            if res:
-                done.append({"plate": r["plate"], "model": r["model"], "file": res["files"][0]})
+    try:
+        for r in todo:
+            prompt = r["prompt"]            # plan_jobs already resolved it (job prompt or prompt_file)
+            w, h = _aspect_dims(r["aspect"])
+            plate_refs = refs if r["model"] == "qwen" else None
+            if refs and r["model"] == "flux":
+                warnings.append(f"{r['plate']}: FLUX takes no refs — rendered text-canon")
+            for i in range(int(n or r["n"])):
+                cseed = seed + i if seed is not None else None      # distinct seed per candidate
+                res = None
+                for attempt in (1, 2):
+                    try:
+                        res = generate(pdir, model=r["model"], prompt=prompt, width=w, height=h,
+                                       out_dir=pdir / "plates" / "cands" / r["plate"], seed=cseed,
+                                       refs=plate_refs, yes=True)
+                        break
+                    except SlopError as e:
+                        # an orchestrator-model request mid-render reloads Qwen4 onto the A4000s and
+                        # OOMs the render. Two CUDA OOM strings: "out of memory" and "VRAM grow failed".
+                        # A CUDA OOM mid-execution corrupts the CUDA context, so the retry must run on a
+                        # FRESH ComfyUI process: teardown (kill the corrupted one) then handoff (make sure
+                        # the orchestrator model is off the cards), then retry this candidate once.
+                        if attempt == 1 and ("out of memory" in str(e) or "VRAM grow failed" in str(e)):
+                            warnings.append(f"{r['plate']}: OOM mid-render (likely the orchestrator model "
+                                            "reloaded) — teardown + hand-off + one retry")
+                            comfyui.teardown()
+                            comfyui.handoff()
+                            continue
+                        failed.append(f"{r['plate']}: {e}")
+                        break
+                if res:
+                    done.append({"plate": r["plate"], "model": r["model"], "file": res["files"][0]})
+    finally:
+        comfyui.restore()   # handoff() stopped the Ollama service; bring it back (no-op if already up)
     lines = [f"{len(todo)} local job(s): {len(done)} image(s) rendered, $0 — time on the A4000s"]
     for d in done:
         lines.append(f"  {d['plate']:<24} {d['model']:<5} {d['file']}")
@@ -264,30 +267,33 @@ def generate(pdir: Path, *, model: str, prompt: str, width: int = 1344, height: 
     comfyui.teardown()
     comfyui.handoff()
     comfyui.ensure_running()
-    data = json.loads(comfyui._http("POST", "/prompt", {"prompt": wf}))
-    if "error" in data:
+    try:
+        data = json.loads(comfyui._http("POST", "/prompt", {"prompt": wf}))
+        if "error" in data:
+            comfyui.teardown()
+            raise SlopError("ComfyUI rejected the stills workflow: " + json.dumps(data["error"])[:600])
+        prompt_id = data["prompt_id"]
+        entry = comfyui.poll_wait(prompt_id, wait_s=3600)
+        if entry.get("_error"):
+            comfyui.teardown()
+            raise SlopError("stills render failed: " + json.dumps(entry["_error"])[:600])
+        if not (entry.get("status") or {}).get("completed"):
+            comfyui.teardown()
+            raise SlopError("stills render did not complete in time")
+        side_doc = {"model": model, "prompt": prompt, "width": w, "height": h, "seed": seed,
+                    "cost_usd": 0.0, "est_usd": 0.0, "provider": "local"}
+        if refs:
+            side_doc["refs"] = [str(r) for r in refs]
+        if out is not None:
+            o = Path(out)
+            o.parent.mkdir(parents=True, exist_ok=True)
+            o.with_suffix(".json").write_text(json.dumps(side_doc, indent=1), encoding="utf-8")
+            dst = comfyui.download_output(entry, o, save_node=SAVE_NODE)
+        else:
+            dst = images.reserve(Path(out_dir), ".png", side_doc)     # claims <k>.json before the image
+            comfyui.download_output(entry, dst, save_node=SAVE_NODE)
         comfyui.teardown()
-        raise SlopError("ComfyUI rejected the stills workflow: " + json.dumps(data["error"])[:600])
-    prompt_id = data["prompt_id"]
-    entry = comfyui.poll_wait(prompt_id, wait_s=3600)
-    if entry.get("_error"):
-        comfyui.teardown()
-        raise SlopError("stills render failed: " + json.dumps(entry["_error"])[:600])
-    if not (entry.get("status") or {}).get("completed"):
-        comfyui.teardown()
-        raise SlopError("stills render did not complete in time")
-    side_doc = {"model": model, "prompt": prompt, "width": w, "height": h, "seed": seed,
-                "cost_usd": 0.0, "est_usd": 0.0, "provider": "local"}
-    if refs:
-        side_doc["refs"] = [str(r) for r in refs]
-    if out is not None:
-        o = Path(out)
-        o.parent.mkdir(parents=True, exist_ok=True)
-        o.with_suffix(".json").write_text(json.dumps(side_doc, indent=1), encoding="utf-8")
-        dst = comfyui.download_output(entry, o, save_node=SAVE_NODE)
-    else:
-        dst = images.reserve(Path(out_dir), ".png", side_doc)     # claims <k>.json before the image
-        comfyui.download_output(entry, dst, save_node=SAVE_NODE)
-    comfyui.teardown()
-    return {"files": [str(dst)], "model": model, "cost_usd": 0.0, "est_usd": 0.0,
-            "width": w, "height": h}
+        return {"files": [str(dst)], "model": model, "cost_usd": 0.0, "est_usd": 0.0,
+                "width": w, "height": h}
+    finally:
+        comfyui.restore()   # handoff() stopped the Ollama service; bring it back (no-op if already up)

@@ -129,21 +129,24 @@ def generate(pdir: Path, *, style: str, lyrics: str = "", seconds: float = 30.0,
     comfyui.teardown()
     comfyui.handoff()
     comfyui.ensure_running()
-    data = json.loads(comfyui._http("POST", "/prompt", {"prompt": wf}))
-    if "error" in data:
-        raise SlopError("ComfyUI rejected the YuE2 workflow: " + json.dumps(data["error"])[:600])
-    prompt_id = data["prompt_id"]
-    entry = comfyui.poll_wait(prompt_id, wait_s=7200)
-    if entry.get("_error"):
-        raise SlopError("YuE2 render failed: " + json.dumps(entry["_error"])[:600])
-    if not (entry.get("status") or {}).get("completed"):
-        raise SlopError("YuE2 render did not complete in time")
-    ad = pdir / "audio"; ad.mkdir(parents=True, exist_ok=True)
-    flac = ad / f"yue2-{next_n(ad, 'yue2')}.flac"
-    comfyui.download_output(entry, flac, save_node=SAVE_NODE)
-    comfyui.teardown()
-    out = {"flac": str(flac), "model": MODEL, "cost_usd": 0.0, "est_usd": 0.0,
-           "mode": "cover" if ref_name else "original", "seconds": seconds}
-    if as_song:
-        out["song"] = str(to_master(flac, ad / "song.wav"))
+    try:
+        data = json.loads(comfyui._http("POST", "/prompt", {"prompt": wf}))
+        if "error" in data:
+            raise SlopError("ComfyUI rejected the YuE2 workflow: " + json.dumps(data["error"])[:600])
+        prompt_id = data["prompt_id"]
+        entry = comfyui.poll_wait(prompt_id, wait_s=7200)
+        if entry.get("_error"):
+            raise SlopError("YuE2 render failed: " + json.dumps(entry["_error"])[:600])
+        if not (entry.get("status") or {}).get("completed"):
+            raise SlopError("YuE2 render did not complete in time")
+        ad = pdir / "audio"; ad.mkdir(parents=True, exist_ok=True)
+        flac = ad / f"yue2-{next_n(ad, 'yue2')}.flac"
+        comfyui.download_output(entry, flac, save_node=SAVE_NODE)
+        comfyui.teardown()
+        out = {"flac": str(flac), "model": MODEL, "cost_usd": 0.0, "est_usd": 0.0,
+               "mode": "cover" if ref_name else "original", "seconds": seconds}
+        if as_song:
+            out["song"] = str(to_master(flac, ad / "song.wav"))
+    finally:
+        comfyui.restore()   # handoff() stopped the Ollama service; bring it back (no-op if already up)
     return out
