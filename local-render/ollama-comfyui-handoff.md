@@ -46,9 +46,10 @@ render no longer needs a bash wrapper:
   then waits for the A4000s to free. Fallback when there is no systemd/sudo:
   `ollama stop <model>`.
 - `restore()` (the pair of `handoff()`) runs `sudo systemctl start ollama` after
-  the render — on both the success and the failure path. It only acts when
-  *this process's* `handoff()` stopped the service (a `_SERVICE_STOPPED` flag),
-  so a service stopped by an external wrapper is left alone.
+  the render — on both the success and the failure path. It is idempotent (a no-op
+  when the service is already up), so it is safe to call from a different process
+  than the one that ran `handoff()` — which is exactly the standalone clip case
+  (`submit` stops the service, the later `poll` restarts it).
 - The render flows call `restore()` in a `finally:` / local-`poll` branch:
   `stills.generate` / `stills.generate_jobs`, `yue2.generate`, and the local
   branch of `clips.poll`.

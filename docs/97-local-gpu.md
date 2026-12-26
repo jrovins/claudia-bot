@@ -67,8 +67,9 @@ slop -p <project> clip poll <clip> --wait 900   # loop until "delivered" or "fai
   turn before launching the render** (with `bash()`, in the background) — it is idle when the
   service stops. The brief connection errors at the end of the hand-off are expected and
   recoverable.
-- `restore()` only acts when *this process's* `handoff()` stopped the service (a flag), so a
-  service stopped by an external wrapper is left alone — it never races the wrapper.
+- `restore()` is idempotent (a no-op when the service is already up), so it is safe to call
+  from a different process than the one that ran `handoff()` — the standalone clip case
+  (`submit` stops the service, the later `poll` restarts it).
 - **Batch** (`slop clip batch`) owns the service lifecycle: it stops the service up front,
   keeps it down between clips (`poll(restore_ollama=False)`), and restarts it once at the end.
 - `sudo` is passwordless on the reference box; `handoff()`/`restore()` rely on that.

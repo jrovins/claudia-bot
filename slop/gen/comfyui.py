@@ -243,13 +243,6 @@ def _start_ollama_service() -> bool:
         return False
 
 
-# Set True when THIS process's handoff() stopped the Ollama service, so restore() knows it
-# is the one that must bring it back. A service stopped by an external wrapper (the
-# orchestrator ends its turn, a bash wrapper stops Ollama, renders, then restarts it) leaves
-# this False, so restore() stays a no-op and never races the wrapper.
-_SERVICE_STOPPED = False
-
-
 def handoff(timeout_s: float = 1200.0) -> None:
     """Free the A4000s: stop the Ollama SERVICE, then WAIT until the cards are actually
     free. Stopping the service (not just `ollama stop <model>`) is what makes the hand-off
@@ -259,16 +252,12 @@ def handoff(timeout_s: float = 1200.0) -> None:
     ended its turn) is skipped — the brief connection errors at the end of the hand-off are
     expected and recoverable. Fallback: no systemd/sudo -> `ollama stop <model>`
     (SLOP_OLLAMA_HANDOFF_MODEL picks the model; default: every loaded model)."""
-    global _SERVICE_STOPPED
-    _SERVICE_STOPPED = False
     if _ollama_service_active():
         print("\033[31mHANDOFF IN PROGRESS: the orchestrator LLM is being moved off the GPUs "
               "for this render. Do not send any more prompts until the LLM resumes control."
               " (the brief connection errors at the end of the handoff are expected and recoverable.)\033[0m",
               file=sys.stderr, flush=True)
-        if _stop_ollama_service():
-            _SERVICE_STOPPED = True
-        else:
+        if not _stop_ollama_service():
             # no systemd/sudo: fall back to unloading the model(s)
             model = os.environ.get("SLOP_OLLAMA_HANDOFF_MODEL", "")
             names = [model] if model else _loaded_models()
@@ -290,15 +279,13 @@ def handoff(timeout_s: float = 1200.0) -> None:
 
 
 def restore() -> None:
-    """Restart the Ollama service after a local render (the pair of handoff()). Only acts
-    when THIS process's handoff() stopped the service (the _SERVICE_STOPPED flag); a
-    service stopped by an external wrapper is left alone. Idempotent: a no-op when the
-    service is already up. The render flow calls this on both the success and the failure
-    path so the orchestrator never comes back to a stopped Ollama."""
-    global _SERVICE_STOPPED
-    if not _SERVICE_STOPPED:
-        return
-    _SERVICE_STOPPED = False
+    """Restart the Ollama service after a local render (the pair of handoff()). Idempotent:
+    a no-op when the service is already up (a redundant `systemctl start` is harmless), so
+    it is safe to call from a different process than the one that ran handoff() — which is
+    exactly the standalone clip case (submit stops the service, the later poll restarts it).
+    The render flow calls this on both the success and the failure path; the batch opts out
+    (restore_ollama=False) to keep the service down between clips. The orchestrator never
+    comes back to a stopped Ollama."""
     if _ollama_service_active():
         return
     _start_ollama_service()
