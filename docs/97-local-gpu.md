@@ -139,6 +139,22 @@ H3-MultiStream node pack runs the model **unsplit** when only one usable GPU is 
 unsplit"). FLUX/Qwen/YuE2 are single-card by nature and need nothing special. A single 24 GB
 card passes Qwen/YuE2 but the gate refuses H3/FLUX (24 < 28.7).
 
+### 5.2 Smallest single GPU (step 3)
+
+The capacity table answers directly, and the gate already enforces it — **no code adjustment
+is needed**:
+
+| want to run | smallest single GPU | why |
+|---|---|---|
+| **the whole setup** (clips = H3, plus stills/song) | **32 GB** | H3/FLUX need ~29 GiB total; 24 GB is short (24 < 28.7), 32 GB passes |
+| **stills + song only** (no clips) | **16 GB** | Qwen ~15.5 GiB and YuE2 ~4.5 GiB both fit one 16 GB card |
+
+So a single 24 GB card is the "in-between" that runs stills/song but not clips; the floor for
+the full local pipeline (H3 clips included) is a single 32 GB card. Multi-card combos can go
+smaller per card (2×16, 24+16, 24+8) because the total is what matters. On a box below the
+floor the gate refuses the over-capacity job before the hand-off and names the VRAM shortfall,
+so a user sees "H3 needs ~28.7 GiB, you have ~24 GiB" instead of a mid-render OOM.
+
 ## 6. Constraints
 
 1. **One H3 render at a time** — one ComfyUI process; a second submit tears down the first.

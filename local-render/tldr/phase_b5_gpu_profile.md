@@ -96,6 +96,11 @@ workflow's `second_gpu: -1` = "all visible GPUs", and the H3-MultiStream node pa
 the model **unsplit** when only one usable GPU is present (`multistream/gpus.py`). A single
 24 GB card passes Qwen/YuE2 but the gate refuses H3/FLUX (24 < 28.7).
 
+**Smallest single GPU (step 3):** whole setup (clips included) = **32 GB** (H3/FLUX ~29 GiB
+total; 24 is short); stills + song only = **16 GB** (Qwen ~15.5, YuE2 ~4.5). The gate already
+enforces this — no code adjustment; it refuses an over-capacity job before the hand-off and
+names the shortfall.
+
 ## 6. Open items
 
 - **YuE2 full-song render (3–5 min)**: untested; the flat VRAM trend to 90 s suggests it
