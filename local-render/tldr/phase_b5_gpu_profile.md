@@ -91,6 +91,11 @@ cards (NVIDIA for now; non-NVIDIA detection is a later step) works as long as th
 VRAM covers the job. A sub-16 GB card in the combo must be selected explicitly
 (`SLOP_GPU_INDICES` / `SLOP_GPU_UUIDS`) since auto-detect picks the ≥ 16 GB cards.
 
+**Single 32 GB card (step 2):** passes via total VRAM (32 ≥ 28.7), no code change. The H3
+workflow's `second_gpu: -1` = "all visible GPUs", and the H3-MultiStream node pack runs
+the model **unsplit** when only one usable GPU is present (`multistream/gpus.py`). A single
+24 GB card passes Qwen/YuE2 but the gate refuses H3/FLUX (24 < 28.7).
+
 ## 6. Open items
 
 - **YuE2 full-song render (3–5 min)**: untested; the flat VRAM trend to 90 s suggests it

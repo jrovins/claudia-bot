@@ -132,6 +132,13 @@ a single 24 GB card runs Qwen/YuE2 but not H3/FLUX. On this machine the gate is 
 mid-render. `ensure_running` also starts ComfyUI with `CUDA_VISIBLE_DEVICES` restricted to the
 render GPUs, so extra cards (a Quadro, a display card) never leak VRAM into a render.
 
+**Single 32 GB card (step 2):** already covered by the total-VRAM gate (32 GiB ≥ 28.7 GiB) —
+no code change. The H3 workflow's `second_gpu: -1` resolves to "all visible GPUs", and the
+H3-MultiStream node pack runs the model **unsplit** when only one usable GPU is present
+(`ComfyUI-H3-MultiStream/multistream/gpus.py`: "one usable GPU means the model runs
+unsplit"). FLUX/Qwen/YuE2 are single-card by nature and need nothing special. A single 24 GB
+card passes Qwen/YuE2 but the gate refuses H3/FLUX (24 < 28.7).
+
 ## 6. Constraints
 
 1. **One H3 render at a time** — one ComfyUI process; a second submit tears down the first.
