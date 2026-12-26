@@ -5,7 +5,7 @@
 Running install record for the main machine (2× RTX A4000 16 GB, 80 GB RAM, Ubuntu, kernel
 7.0.0-48, NVIDIA driver 580.196.07). What is installed, exactly how, how it was verified, and
 what to install next. Companion docs: `docs/design-implementation/model-management.md` (GPU hand-off rules),
-`next-steps.md` (phases).
+`tldr/next-steps.md` (phases).
 
 ## 1. ComfyUI (installed 2026-12-12)
 
@@ -130,7 +130,7 @@ set, expected — going local).
 
 ## 6. Future installs (planned, not yet done)
 
-Order follows `next-steps.md` phases.
+Order follows `tldr/next-steps.md` phases.
 
 ### 6.1 FLUX.1 dev int8 + Claudia LoRA (Phase A, stills)
 - Checkpoint: FLUX.1-dev int8 (~12 GB) → `/srv/models/comfy/flux/`, symlink into

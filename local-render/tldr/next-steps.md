@@ -177,7 +177,7 @@ must be free.
 | 14/17. Merge harness-analysis + system-architecture into master docs | Open — drafts confirmed (n8n, no big brain, Qwen4 async); pending one more review, then merge |
 | 15. Review/revise main arch doc | Open — after the merge |
 | 16. Cross-reference + map requirements, bibliography | Open — with the requirements doc (13) |
-| 18. Design docs + implementation notes per subcomponent | Open — `next-steps.md` is the first implementation note; `docs/initial-research/repo_claudia_bot_local_port.md` covers the provider port |
+| 18. Design docs + implementation notes per subcomponent | Open — `tldr/next-steps.md` is the first implementation note; `docs/initial-research/repo_claudia_bot_local_port.md` covers the provider port |
 | 19–20. Documentation policy + strategy policy (global skills) | Open — policy work, after the docs are stable |
 | Product selection process doc | Open — small doc; n8n/ComfyUI/model choices are the first entries |
 | Skill porting plan | Open — scope in `tldr/harness-analysis.md` §3 (slop code + creative-prompt skills + MCP, split by layer) |
