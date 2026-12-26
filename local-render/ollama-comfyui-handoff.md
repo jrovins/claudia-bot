@@ -37,44 +37,51 @@ With the service down, nothing can reload the model, so H3 owns the A4000s for
 the whole render. A standalone submit only called `handoff()` (model unload),
 leaving the service free to reload → OOM.
 
-## The fix
+## The fix (final: in-code service stop)
 
-Run the render as **one bash command** that mirrors the batch: stop the
-Ollama service, submit, poll to completion, then restart the service.
+The service stop/start now lives **in code** in `comfyui.py`, so a standalone
+render no longer needs a bash wrapper:
+
+- `handoff()` runs `sudo systemctl stop ollama` (kills router + `llama-server`),
+  then waits for the A4000s to free. Fallback when there is no systemd/sudo:
+  `ollama stop <model>`.
+- `restore()` (the pair of `handoff()`) runs `sudo systemctl start ollama` after
+  the render — on both the success and the failure path. It only acts when
+  *this process's* `handoff()` stopped the service (a `_SERVICE_STOPPED` flag),
+  so a service stopped by an external wrapper is left alone.
+- The render flows call `restore()` in a `finally:` / local-`poll` branch:
+  `stills.generate` / `stills.generate_jobs`, `yue2.generate`, and the local
+  branch of `clips.poll`.
+- **Batch** (`slop clip batch`) owns the service lifecycle: it stops the service
+  up front, keeps it down between clips (`poll(restore_ollama=False)`), and
+  restarts it once at the end. `handoff()` inside each submit sees the service
+  already down and just waits for the cards to free.
+
+A standalone render is now just:
 
 ```bash
 source ~/.claudia/env.sh 2>/dev/null
-sudo systemctl stop ollama
 slop -p <project> clip submit <clip> --yes
-slop -p <project> clip poll <clip> --wait 900
-sudo systemctl start ollama
+slop -p <project> clip poll <clip> --wait 900   # loop until "delivered" or "failed"
 ```
 
-- `sudo systemctl stop ollama` — kills router + `llama-server`, so the model
-  cannot reload onto the A4000s during the render.
-- `submit` → `handoff()` unloads any lingering model and waits for the cards
-  to free (already free once the service is down), then starts ComfyUI and
-  enqueues H3.
-- `poll --wait 900` blocks until the render lands, downloads the take, and
-  tears down ComfyUI.
-- `sudo systemctl start ollama` — brings the orchestrator back.
+The orchestrator must **end its turn before launching the render** (with
+`bash()`, in the background), so it is idle when `handoff()` stops the service.
+The brief connection errors at the end of the hand-off are expected and
+recoverable.
 
-This is what delivered `studio-test-1` c01 take 8 (the final clip; 15/15 done).
+### History
 
-## The 30 s handoff delay
-
-`handoff()` sleeps **30 s** before `ollama stop <model>` (was 5 s). The
-orchestrator runs on Ollama, so stopping the model mid-turn can drop the
-connection before the harness has collected pending inbox messages, leaving
-them unprocessed (permanent connection errors). The 30 s window lets the
-harness flush any in-flight inbox traffic before the model is unloaded.
+The first fix wrapped the render in a bash command (stop → submit → poll loop →
+start), mirroring the batch, because the in-code `submit()`/`poll()` did not
+stop the service. That delivered `studio-test-1` c01 take 8 (the final clip;
+15/15 done). An earlier band-aid was a 30 s sleep in `handoff()` before
+`ollama stop <model>`, to let the harness flush in-flight inbox traffic before
+the model unloaded; it was dropped once the service stop made the hand-off
+clean.
 
 ## Notes
 
-- The in-code `submit()`/`poll()` intentionally do **not** stop the service
-  themselves — the orchestrator is running on it, so doing so from inside the
-  Python process would break its own connection. The service stop/start lives
-  in the bash wrapper (or in `batch()`, which runs as its own process).
-- `sudo` is passwordless on this box; the wrapper relies on that.
+- `sudo` is passwordless on this box; `handoff()`/`restore()` rely on that.
 - Keep the A4000s free for H3: no other GPU workload should be running during
   the render window.

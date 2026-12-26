@@ -601,24 +601,25 @@ the reference audio (silent clips carry none). The prompt is tagged (`@ImageN`/`
 - Stop Ollama (`sudo systemctl stop ollama`) before the batch and wait for the A4000s to free (<1500 MiB each) or the
   first render OOMs. The batch command does this.
 
-**Standalone render (one clip, not a batch):** run it as **one bash command** that mirrors the batch — stop the
-Ollama *service*, submit, poll to completion, then restart the service:
+**Standalone render (one clip, not a batch):** the service stop/start is now **in-code** —
+`handoff()` runs `sudo systemctl stop ollama` before the render and `poll()` runs `restore()`
+(`sudo systemctl start ollama`) after it. So a standalone render is just:
 
 ```bash
 source ~/.claudia/env.sh 2>/dev/null
-sudo systemctl stop ollama
 slop -p <project> clip submit <clip> --yes
-slop -p <project> clip poll <clip> --wait 900
-sudo systemctl start ollama
+slop -p <project> clip poll <clip> --wait 900   # loop until "delivered" or "failed"
 ```
 
-- `sudo systemctl stop ollama` kills router + `llama-server`, so the orchestrator model cannot reload onto the GPUs
-  during the render (a plain `ollama stop <model>` is not enough — the service reloads it on the next request).
+- `handoff()` kills router + `llama-server` (the whole service), so the orchestrator model cannot reload onto the
+  GPUs during the render (a plain `ollama stop <model>` is not enough — the service reloads it on the next request).
+  The orchestrator must **end its turn before launching the render** (with `bash()`, in the background), so it is
+  idle when the service stops; the brief connection errors at the end of the hand-off are expected and recoverable.
 - **Poll loop:** `clip poll --wait 900` returns when the window expires even if the render is still running. Loop the
-  poll until the output contains "delivered" or "failed", *then* restart Ollama — otherwise the restart reloads the
-  model and OOM-kills ComfyUI mid-render.
-- The in-code `submit()`/`poll()` intentionally do not stop the service themselves (the orchestrator runs on it); the
-  service stop/start lives in this bash wrapper (or in `batch()`, which runs as its own process).
+  poll until the output contains "delivered" or "failed" — `poll()` then restarts Ollama itself.
+- **Batch** (`slop clip batch`) owns the service lifecycle: it stops the service up front, keeps it down between
+  clips (`poll(restore_ollama=False)`), and restarts it once at the end. `restore()` only acts when *this
+  process's* `handoff()` stopped the service, so it never races an external wrapper.
 
 The full GPU hand-off and the measured profile are in `97-local-gpu.md`; the OOM root cause and fix are in
 `99-failures.md` § Local GPU / Ollama hand-off.

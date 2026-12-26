@@ -43,35 +43,35 @@ The orchestrator runs on **Ollama**, which keeps its model resident on the same 
 FLUX each need **both** render GPUs free for the whole render, so if Ollama reloads the model
 mid-render the render OOMs. The hand-off:
 
-1. **Stop the Ollama *service*** (`sudo systemctl stop ollama`) — a plain `ollama stop <model>`
-   only unloads the model; the service stays up and reloads it on the next request. With the
-   service down, nothing can reload the model.
-2. `handoff()` then unloads any lingering model and waits for the GPUs to free (polls
-   `nvidia-smi` until each card is under ~2 GB). It sleeps **30 s** before stopping the model so
-   the harness can flush in-flight traffic (stopping mid-turn can drop the orchestrator's own
-   connection).
+1. **Stop the Ollama *service*** — `handoff()` runs `sudo systemctl stop ollama`. A plain
+   `ollama stop <model>` only unloads the model; the service stays up and reloads it on the
+   next request (the orchestrator runs on Ollama, so this is what corrupted the hand-off: the
+   model split onto CPU, the 4%/96% offload). With the service down, nothing can reload the
+   model. Fallback when there is no systemd/sudo: `ollama stop <model>`.
+2. `handoff()` then waits for the GPUs to free (polls `nvidia-smi` until each card is under
+   ~2 GB).
 3. Run exactly **one** ComfyUI render.
-4. `sudo systemctl start ollama` only **after** the render is delivered.
+4. `restore()` (the pair of `handoff()`) runs `sudo systemctl start ollama` **after** the render
+   is delivered — on both the success and the failure path.
 
-**Standalone pattern — one bash command** (mirrors `slop clip batch`, which does this for a set
-of clips):
+The service stop/start is now **in-code**, so a standalone render is just the render command —
+no bash wrapper needed:
 
 ```bash
 source ~/.claudia/env.sh 2>/dev/null
-sudo systemctl stop ollama
 slop -p <project> clip submit <clip> --yes
-slop -p <project> clip poll <clip> --wait 900
-sudo systemctl start ollama
+slop -p <project> clip poll <clip> --wait 900   # loop until "delivered" or "failed"
 ```
 
-- The in-code `submit()`/`poll()` intentionally do **not** stop the service themselves — the
-  orchestrator runs on it, so doing so from inside the Python process would break its own
-  connection. The service stop/start lives in the bash wrapper (or in `batch()`, which runs as
-  its own process).
-- **Poll loop:** `slop clip poll --wait 900` returns when the window expires even if the render
-  is still running. Loop the poll until the output contains "delivered" or "failed", *then*
-  restart Ollama — otherwise the restart reloads the model and OOM-kills ComfyUI mid-render.
-- `sudo` is passwordless on the reference box; the wrapper relies on that.
+- `handoff()` stops the service and `restore()` restarts it, so the orchestrator must **end its
+  turn before launching the render** (with `bash()`, in the background) — it is idle when the
+  service stops. The brief connection errors at the end of the hand-off are expected and
+  recoverable.
+- `restore()` only acts when *this process's* `handoff()` stopped the service (a flag), so a
+  service stopped by an external wrapper is left alone — it never races the wrapper.
+- **Batch** (`slop clip batch`) owns the service lifecycle: it stops the service up front,
+  keeps it down between clips (`poll(restore_ollama=False)`), and restarts it once at the end.
+- `sudo` is passwordless on the reference box; `handoff()`/`restore()` rely on that.
 
 ## 4. Measured profile (2× A4000 16 GB, no NVLink, 80 GB RAM)
 
